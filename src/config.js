@@ -5,7 +5,7 @@
  */
 
 export const APP_CONSTANTS = {
-  DEFAULT_API_KEY: 'AIzaSyBYqwPhJvdyjQm-I9oPFvyXX-2m67xuor0',
+  DEFAULT_API_KEY: '',
   DEFAULT_MODEL: 'gemini-2.5-flash-lite',
   DEFAULT_CHARACTER_ID: 'char_01',
   AI_TIMEOUT_MS: 8000,
