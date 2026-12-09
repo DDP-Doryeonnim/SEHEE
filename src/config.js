@@ -5,8 +5,7 @@
  */
 
 export const APP_CONSTANTS = {
-  // 보안상 공개 저장소에는 API 키를 하드코딩하지 않음 (옵션 모달에서 localStorage에 저장)
-  DEFAULT_API_KEY: '',
+  DEFAULT_API_KEY: 'AIzaSyBYqwPhJvdyjQm-I9oPFvyXX-2m67xuor0',
   DEFAULT_MODEL: 'gemini-2.5-flash-lite',
   DEFAULT_CHARACTER_ID: 'char_01',
   AI_TIMEOUT_MS: 8000,
