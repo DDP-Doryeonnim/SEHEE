@@ -414,7 +414,107 @@ const TINT_VOICE_RULES = [
 ];
 
 /**
- * 4) 음성/텍스트 통합 명령 라우터 (드레스룸 · 브리핑 · 비서 · 무드 10종 · AR · 카메라 · 자유 모션)
+ * Tier B-①: 기본 11종 포즈 정밀 매칭 (복합어 우선 배치)
+ */
+const BASE_POSE_RULES = [
+  {
+    id: 'sit_floor',
+    label: '바닥 앉기',
+    expr: 'smile',
+    re: /(바닥(?:에)?\s*앉|털썩\s*앉|주저\s*앉|바닥\s*앉기)/,
+    reply: '바닥에 편하게 털썩 앉았어! 여기 앉아 있으니까 아늑하네.'
+  },
+  {
+    id: 'sit_chair',
+    label: '의자 앉기',
+    expr: 'smile',
+    re: /(의자(?:에)?\s*앉|스툴(?:에)?\s*앉|앉아\s*봐|앉아\s*줘|앉아$|앉으|앉기)/,
+    reply: '스툴에 쏙 앉았어! 잠깐 쉬면서 얘기하자.'
+  },
+  {
+    id: 'lie_side',
+    label: '옆으로 눕기',
+    expr: 'smile',
+    re: /(옆으로\s*누워|옆으로\s*눕|기대\s*누워|기대어?\s*눕)/,
+    reply: '옆으로 편하게 기대 누웠어. 어때, 여유로워 보이지?'
+  },
+  {
+    id: 'lie_back',
+    label: '천장 눕기',
+    expr: 'sleepy',
+    re: /(천장\s*보고\s*누워|편하게\s*누워|천장\s*눕기|누워\s*봐|누워\s*줘|누워$|눕기)/,
+    reply: '편하게 누웠어~ 천장 보니까 마음이 탁 풀린다.'
+  },
+  {
+    id: 'idle',
+    label: '일어서기(기본 자세)',
+    expr: 'smile',
+    re: /(일어서|일어나|서\s*있어|차렷|기본\s*자세|원래\s*자세)/,
+    reply: '짜잔, 바로 일어섰어! 이제 뭐 해볼까?'
+  },
+  {
+    id: 'wave',
+    label: '손 흔들기',
+    expr: 'happy',
+    re: /(손\s*흔들|인사\s*손|바이\s*바이|안녕\s*손)/,
+    reply: '안녕안녕! 이렇게 힘차게 손 흔들어 줄게!'
+  },
+  {
+    id: 'dance',
+    label: '댄스',
+    expr: 'happy',
+    re: /(춤\s*좀?\s*춰|춤춰|댄스|춤\s*추)/,
+    reply: '신나는 리듬에 맞춰 춤춰 볼게! 내 춤 어때?'
+  },
+  {
+    id: 'stretch',
+    label: '기지개',
+    expr: 'happy',
+    re: /(기지개|몸\s*좀\s*풀|스트레칭\s*해)/,
+    reply: '으으~ 기지개 쭉 켜니까 몸이 한결 가벼워졌어!'
+  },
+  {
+    id: 'model',
+    label: '모델 포즈',
+    expr: 'wink',
+    re: /(모델\s*포즈|포즈\s*취해|화보\s*포즈|멋진\s*포즈)/,
+    reply: '짜잔! 화보 모델처럼 포즈 잡아봤어, 멋지지?'
+  },
+  {
+    id: 'shy',
+    label: '수줍음 포즈',
+    expr: 'shy',
+    re: /(수줍어\s*해|부끄러워\s*해|수줍음\s*포즈)/,
+    reply: '으응… 자꾸 그렇게 쳐다보면 나 진짜 부끄러워져…'
+  },
+  {
+    id: 'bow',
+    label: '인사',
+    expr: 'smile',
+    re: /(꾸벅\s*인사|배꼽\s*인사|인사\s*해|인사해|절\s*해)/,
+    reply: '정중하게 꾸벅 인사드릴게요! 반가워요.'
+  }
+];
+
+/**
+ * Tier B-③: 8종 표정 정밀 매칭 (복합어 우선 배치)
+ */
+const EXPR_VOICE_RULES = [
+  { id: 'happy',     label: '활짝 웃음', re: /(활짝\s*웃|환하게\s*웃|크게\s*웃|활짝\s*미소)/, reply: '하하! 이렇게 활짝 웃으니까 기분까지 좋아지네!' },
+  { id: 'smile',     label: '미소',      re: /(웃어\s*봐|웃어\s*줘|미소\s*지어|미소\s*표정|예쁘게\s*웃)/, reply: '방긋~ 부드럽게 미소 지어봤어!' },
+  { id: 'shy',       label: '수줍음',    re: /(수줍은\s*표정|부끄러운\s*표정)/, reply: '볼이 살짝 빨개진 것 같아… 부끄럽네.' },
+  { id: 'surprised', label: '놀람',      re: /(놀란\s*표정|깜짝\s*놀라|놀라\s*봐)/, reply: '어머, 깜짝이야! 놀란 표정 제대로 나왔어?' },
+  { id: 'wink',      label: '윙크',      re: /(윙크\s*해|윙크\s*봐|윙크)/, reply: '찡긋! 내 윙크 받아줘!' },
+  { id: 'angry',     label: '삐짐',      re: /(삐져\s*봐|삐진\s*표정|화난\s*표정|화내\s*봐)/, reply: '흥! 나 지금 제대로 삐졌단 말이야!' },
+  { id: 'sleepy',    label: '졸림',      re: /(졸린\s*표정|졸려\s*보여|하품\s*해)/, reply: '후암… 눈꺼풀이 스르르 무거워지네.' },
+  { id: 'neutral',   label: '기본 표정', re: /(기본\s*표정|무표정|표정\s*풀어)/, reply: '알았어, 차분하게 기본 표정으로 돌아왔어.' }
+];
+
+/**
+ * 4) 음성/텍스트 통합 명령 라우터 (API 최소화 3단계 분류: Tier A / Tier B / Tier C)
+ * - Tier A: 순수 UI·시스템 제어 & 로컬 미니게임 (API 호출 0회)
+ * - Tier B: 1차 로컬 즉시 실행(0ms) + 2차 초경량 API 대답 선택적 호출
+ * - 반환값 null -> Tier C (풀 Gemini API 대화/비전/미등록 창의 행동)
  */
 export async function routeAssistantCommand(rawText, {
   miniGame,
@@ -427,24 +527,251 @@ export async function routeAssistantCommand(rawText, {
   const text = String(rawText || '').trim();
   if (!text) return null;
 
-  // 진행 중인 미니게임이 있으면 최우선 처리
+  // ==================== [Tier A: API 호출 0회] ====================
+
+  // A-1. 진행 중인 로컬 미니게임 답변 최우선 처리
   if (miniGame && miniGame.getActiveGame()) {
     const res = miniGame.handleInput(text);
     if (res) {
-      return { handled: true, type: 'minigame', ...res };
+      return { handled: true, tier: 'A', type: 'minigame', ...res };
     }
   }
 
-  // 1) 드레스룸 열기/닫기 및 의상·컬러 틴트 음성 지시
+  // A-2. UI 숨김 / 보이기
+  if (/(UI|유아이|화면\s*버튼|메뉴)\s*(숨겨|숨김|가려|꺼)/i.test(text)) {
+    if (onUIAction) onUIAction({ action: 'set_ui_hidden', hidden: true });
+    return { handled: true, tier: 'A', type: 'ui', text: '화면을 깔끔하게 숨겼어!', pose: 'idle', expr: 'smile' };
+  }
+  if (/(UI|유아이|화면\s*버튼|메뉴)\s*(보여|복구|켜|나타)/i.test(text)) {
+    if (onUIAction) onUIAction({ action: 'set_ui_hidden', hidden: false });
+    return { handled: true, tier: 'A', type: 'ui', text: '메뉴를 다시 보여줄게!', pose: 'idle', expr: 'smile' };
+  }
+
+  // A-3. AR / 블룸 시스템 토글
+  if (/(AR|에이알|카메라\s*배경|증강\s*현실)\s*(켜|시작|열어|온|on)/i.test(text)) {
+    if (onUIAction) onUIAction({ action: 'set_ar', enabled: true });
+    return { handled: true, tier: 'A', type: 'ar', text: 'AR 카메라 배경을 켜볼게! 이제 현실 공간에 같이 있어.', pose: 'wave', expr: 'happy' };
+  }
+  if (/(AR|에이알|카메라\s*배경|증강\s*현실)\s*(꺼|중지|닫아|오프|off)/i.test(text)) {
+    if (onUIAction) onUIAction({ action: 'set_ar', enabled: false });
+    return { handled: true, tier: 'A', type: 'ar', text: 'AR 카메라 배경을 끄고 스튜디오로 돌아왔어!', pose: 'idle', expr: 'smile' };
+  }
+  if (/(블룸|글로우|후처리)\s*(켜|온|on)/i.test(text)) {
+    if (onUIAction) onUIAction({ action: 'set_bloom', enabled: true });
+    return { handled: true, tier: 'A', type: 'system', text: '블룸 효과를 켰어! 반짝임이 더 예뻐졌지?', pose: 'idle', expr: 'smile' };
+  }
+  if (/(블룸|글로우|후처리)\s*(꺼|오프|off)/i.test(text)) {
+    if (onUIAction) onUIAction({ action: 'set_bloom', enabled: false });
+    return { handled: true, tier: 'A', type: 'system', text: '블룸 효과를 껐어!', pose: 'idle', expr: 'neutral' };
+  }
+
+  // A-4. 패널 · 모달 열기/닫기
   if (/(드레스\s*룸|옷장)\s*(닫아|꺼)/.test(text)) {
     if (onUIAction) onUIAction({ action: 'close_modal', modal: 'dressroom' });
-    return { handled: true, type: 'ui', text: '드레스룸 닫았어!', pose: 'idle', expr: 'smile' };
+    return { handled: true, tier: 'A', type: 'ui', text: '드레스룸 닫았어!', pose: 'idle', expr: 'smile' };
   }
   if (/(드레스\s*룸|옷장)\s*(열어|보여|켜|가자)/.test(text) || /^(드레스\s*룸|옷장)$/.test(text)) {
     if (onUIAction) onUIAction({ action: 'open_modal', modal: 'dressroom' });
-    return { handled: true, type: 'ui', text: '드레스룸 열었어! 어떤 옷을 입어볼까?', pose: 'model', expr: 'happy' };
+    return { handled: true, tier: 'A', type: 'ui', text: '드레스룸 열었어! 어떤 옷을 입어볼까?', pose: 'model', expr: 'happy' };
+  }
+  if (/(옵션|설정)\s*(닫아|꺼)/.test(text)) {
+    if (onUIAction) onUIAction({ action: 'close_modal', modal: 'options' });
+    return { handled: true, tier: 'A', type: 'ui', text: '옵션 창을 닫았어!', pose: 'idle', expr: 'smile' };
+  }
+  if (/(옵션|설정)\s*(열어|보여|켜)/.test(text)) {
+    if (onUIAction) onUIAction({ action: 'open_modal', modal: 'options' });
+    return { handled: true, tier: 'A', type: 'ui', text: '옵션 설정 창을 열었어!', pose: 'idle', expr: 'smile' };
+  }
+  if (/(무드\s*(?:창|목록|팝업)?\s*(?:닫아|꺼))/.test(text)) {
+    if (onUIAction) onUIAction({ action: 'close_mood_popover' });
+    return { handled: true, tier: 'A', type: 'ui', text: '무드 선택 창을 닫았어!', pose: 'idle', expr: 'smile' };
+  }
+  if (/(무드\s*(?:창|목록|선택)?\s*(?:열어|보여|켜)|무드\s*목록)/.test(text)) {
+    if (onUIAction) onUIAction({ action: 'open_mood_popover' });
+    return { handled: true, tier: 'A', type: 'ui', text: '실사 무드 10종 선택 창을 열었어! 원하는 장소를 골라봐.', pose: 'wave', expr: 'smile' };
+  }
+  if (/(비서\s*(?:닫아|꺼)|브리핑\s*(?:닫아|꺼)|창\s*(?:다\s*)?닫아|패널\s*닫아)/.test(text)) {
+    if (onUIAction) onUIAction({ action: 'close_all' });
+    return { handled: true, tier: 'A', type: 'ui', text: '열려 있던 창을 깔끔하게 닫았어!', pose: 'idle', expr: 'smile' };
+  }
+  if (/(비서\s*(?:열어|패널|보여|켜)|할\s*일\s*탭|메모장\s*열어|타이머\s*(?:창|열어)|미니\s*게임\s*(?:창|열어))/.test(text) || /^비서$/.test(text)) {
+    let tab = 'tab-todo';
+    if (/타이머/.test(text)) tab = 'tab-pomo';
+    else if (/게임/.test(text)) tab = 'tab-game';
+    if (onUIAction) onUIAction({ action: 'open_assistant', tab });
+    return { handled: true, tier: 'A', type: 'ui', text: 'AI 비서 패널을 열었어! 무엇을 도와줄까?', pose: 'bow', expr: 'smile' };
+  }
+  if (/(포즈\s*(?:창|패널|바)\s*열어|표정\s*창\s*열어)/.test(text)) {
+    if (onUIAction) onUIAction({ action: 'open_pose_drawer' });
+    return { handled: true, tier: 'A', type: 'ui', text: '포즈랑 표정 컨트롤 바를 열었어!', pose: 'wave', expr: 'happy' };
   }
 
+  // A-5. 타이머 일시정지 / 재개 / 중지
+  if (/(타이머|포모도로)\s*(?:중지|멈춰|꺼|취소|종료)/.test(text)) {
+    if (pomodoro) pomodoro.stop(true);
+    return { handled: true, tier: 'A', type: 'pomodoro_stop', text: '집중 타이머를 중지했어. 잠깐 쉬었다가 다시 하자!', pose: 'stretch', expr: 'smile' };
+  }
+  if (/(타이머|포모도로)\s*(?:일시\s*정지|잠깐|재개|다시)/.test(text)) {
+    const paused = pomodoro ? pomodoro.togglePause() : false;
+    return {
+      handled: true,
+      tier: 'A',
+      type: 'pomodoro_pause',
+      text: paused ? '타이머를 잠깐 일시정지했어.' : '타이머를 다시 이어서 시작할게!',
+      pose: 'idle',
+      expr: 'smile'
+    };
+  }
+
+  // A-6. 진행 중인 동작/게임 중지
+  if (/^(?:그만\s*해|그만|멈춰|동작\s*중지|쉬어)$/.test(text)) {
+    return {
+      handled: true,
+      tier: 'A',
+      type: 'motion_stop',
+      text: '알았어! 동작을 멈추고 편하게 쉬고 있을게.',
+      pose: 'idle',
+      expr: 'smile',
+      motion: null,
+      forceResetIdle: true
+    };
+  }
+
+  // A-7. 로컬 미니게임 3종 시작 (API 호출 0회)
+  if (/(오늘의?\s*운세|운세\s*뽑|운세\s*봐)/.test(text)) {
+    const f = miniGame.drawFortune();
+    return {
+      handled: true,
+      tier: 'A',
+      type: 'fortune',
+      text: f.speech,
+      pose: f.pose,
+      expr: f.expr,
+      data: f
+    };
+  }
+  if (/끝말잇기/.test(text)) {
+    const r = miniGame.startWordChain();
+    return { handled: true, tier: 'A', type: 'wordchain_start', ...r };
+  }
+  if (/스무고개/.test(text)) {
+    const r = miniGame.startTwentyQ();
+    return { handled: true, tier: 'A', type: 'twentyq_start', ...r };
+  }
+
+  // ==================== [Tier B: 1차 즉시 로컬 실행 + 2차 초경량 AI 대답] ====================
+
+  // B-⑦-1. 브리핑 (Open-Meteo 날씨 + 시각 + 할 일 카드 즉시 표시)
+  if (/(브리핑|오늘\s*일정|날씨\s*알려|모닝\s*브리핑)/.test(text)) {
+    const briefing = await generateBriefing();
+    if (onBriefingReady) onBriefingReady(briefing);
+    const weatherNote = briefing.weather.ok
+      ? `${briefing.weather.city} ${briefing.weather.temp}도(${briefing.weather.condition})`
+      : briefing.weather.condition;
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'briefing',
+      actionSummary: `브리핑 카드 표시 완료 (${briefing.dateStr} ${briefing.timeStr}, 날씨: ${weatherNote}, 남은 할 일 ${briefing.pendingTodos.length}개)`,
+      text: briefing.speech,
+      pose: 'bow',
+      expr: 'smile',
+      data: briefing
+    };
+  }
+
+  // B-⑦-2. 스케줄 · 일정 · 약속 · 할 일 등록 (앞/뒤 양방향 자연어 패턴 모두 지원)
+  const schedFront = text.match(/^(?:스케줄|일정|약속|할\s*일|투두)\s*(?:잡아\s*줘|추가(?:해\s*줘)?|등록(?:해\s*줘)?|넣어\s*줘)\s*[:：]?\s*(.+)$/);
+  const schedBack = !schedFront
+    ? text.match(/^(.+?)\s*(?:스케줄|일정|약속|할\s*일|투두)(?:을|를)?\s*(?:잡아\s*줘|추가(?:해\s*줘)?|등록(?:해\s*줘)?|넣어\s*줘)$/)
+    : null;
+  const schedContent = (schedFront?.[1] || schedBack?.[1] || '').trim();
+  if (schedContent) {
+    memory.addTodo(schedContent);
+    if (onMemoryChanged) onMemoryChanged();
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'todo_add',
+      actionSummary: `스케줄/할 일 '${schedContent}' 등록 완료`,
+      text: `할 일 목록에 '${schedContent}' 잘 등록해 뒀어!`,
+      pose: 'wave',
+      expr: 'happy'
+    };
+  }
+
+  // B-⑦-3. 메모 등록 (앞/뒤 양방향 패턴)
+  const memoFront = text.match(/^(?:메모\s*(?:해\s*줘|추가(?:해\s*줘)?|저장(?:해\s*줘)?)|기억\s*해\s*줘)\s*[:：]?\s*(.+)$/);
+  const memoBack = !memoFront
+    ? text.match(/^(.+?)\s*(?:메모\s*(?:해\s*줘|추가(?:해\s*줘)?|저장(?:해\s*줘)?)|기억\s*해\s*줘)$/)
+    : null;
+  const memoContent = (memoFront?.[1] || memoBack?.[1] || '').trim();
+  if (memoContent) {
+    memory.addMemo(memoContent);
+    if (onMemoryChanged) onMemoryChanged();
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'memo_add',
+      actionSummary: `장기 기억 메모 '${memoContent}' 저장 완료`,
+      text: `'${memoContent}' 메모에 잘 적어뒀어! 잊지 않고 기억할게.`,
+      pose: 'wave',
+      expr: 'smile'
+    };
+  }
+
+  // B-⑦-4. 스케줄 / 할 일 / 메모 조회
+  if (/^(?:스케줄|일정|할\s*일|투두)\s*(?:목록|보여\s*줘|알려\s*줘|확인)/.test(text)) {
+    const pending = memory.getPendingTodos();
+    if (onUIAction) onUIAction({ action: 'open_assistant', tab: 'tab-todo' });
+    const summary = pending.length === 0
+      ? '남은 일정이나 할 일이 하나도 없어! 아주 여유롭네.'
+      : `남은 일정은 ${pending.length}개야: ${pending.slice(0, 3).map(t => t.text).join(', ')}.`;
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'todo_list',
+      actionSummary: `할 일/스케줄 목록 표시 (남은 항목 ${pending.length}개)`,
+      text: summary,
+      pose: 'wave',
+      expr: 'smile'
+    };
+  }
+
+  if (/^메모\s*(?:목록|보여\s*줘|알려\s*줘|확인)/.test(text)) {
+    const memos = memory.getAll().memos;
+    if (onUIAction) onUIAction({ action: 'open_assistant', tab: 'tab-todo' });
+    const summary = memos.length === 0
+      ? '저장된 메모가 아직 없어. 기억할 내용이 있으면 메모해줘라고 말해줘!'
+      : `최근 메모는 ${memos.length}개야: ${memos.slice(0, 3).map(m => m.text).join(', ')}.`;
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'memo_list',
+      actionSummary: `메모 목록 표시 (저장된 메모 ${memos.length}개)`,
+      text: summary,
+      pose: 'wave',
+      expr: 'smile'
+    };
+  }
+
+  // B-⑦-5. 포모도로 타이머 시작
+  const pomoMatch = text.match(/(?:포모도로|집중\s*타이머|타이머)\s*(\d+)\s*분?/);
+  if (pomoMatch || /(?:포모도로|집중\s*모드)\s*시작/.test(text)) {
+    const mins = pomoMatch ? Math.min(60, Math.max(1, parseInt(pomoMatch[1], 10))) : 25;
+    if (pomodoro) pomodoro.start(mins);
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'pomodoro_start',
+      actionSummary: `포모도로 집중 타이머 ${mins}분 시작 및 의자 앉기`,
+      text: `좋아, ${mins}분 집중 타이머 시작! 옆에서 조용히 응원할게.`,
+      pose: 'sit_chair',
+      expr: 'smile'
+    };
+  }
+
+  // B-④. 의상 5종 & 컬러 틴트 6색 변경
   const outfitHit = OUTFIT_VOICE_RULES.find(r => r.re.test(text));
   const tintHit = TINT_VOICE_RULES.find(r => r.re.test(text));
   const hasDressVerb = outfitHit
@@ -453,33 +780,45 @@ export async function routeAssistantCommand(rawText, {
 
   if ((outfitHit || tintHit) && hasDressVerb && !/(무드|배경|스튜디오|조명|분위기)/.test(text)) {
     const msgs = [];
+    const summaryParts = [];
     if (outfitHit) {
       if (onUIAction) onUIAction({ action: 'set_outfit', outfit: outfitHit.id });
       const oLabel = OUTFIT_LIST.find(o => o.id === outfitHit.id)?.label || outfitHit.id;
       msgs.push(`${oLabel}(으)로 갈아입었어`);
+      summaryParts.push(`의상 '${oLabel}' 착용`);
     }
     if (tintHit) {
       if (onUIAction) onUIAction({ action: 'set_tint', tint: tintHit.id });
       const tLabel = OUTFIT_TINTS.find(t => t.id === tintHit.id)?.label || tintHit.id;
       msgs.push(`컬러를 ${tLabel}(으)로 맞췄어`);
+      summaryParts.push(`컬러 '${tLabel}' 적용`);
     }
     return {
       handled: true,
+      tier: 'B',
       type: 'dressroom_change',
+      actionSummary: summaryParts.join(', '),
       text: `짜잔! ${msgs.join(', ')}! 어때, 잘 어울려?`,
       pose: 'model',
       expr: 'wink'
     };
   }
 
-  // 2) 실사 무드 10종 & AR 카메라 배경 음성 지시
-  if (/(AR|에이알|카메라\s*배경|증강\s*현실)\s*(켜|시작|열어|온|on)/i.test(text)) {
-    if (onUIAction) onUIAction({ action: 'set_ar', enabled: true });
-    return { handled: true, type: 'ar', text: 'AR 카메라 배경을 켜볼게! 이제 현실 공간에 같이 있어.', pose: 'wave', expr: 'happy' };
-  }
-  if (/(AR|에이알|카메라\s*배경|증강\s*현실)\s*(꺼|중지|닫아|오프|off)/i.test(text)) {
-    if (onUIAction) onUIAction({ action: 'set_ar', enabled: false });
-    return { handled: true, type: 'ar', text: 'AR 카메라 배경을 끄고 스튜디오로 돌아왔어!', pose: 'idle', expr: 'smile' };
+  // B-⑤. 배경 · 실사 무드 10종 변경 (개별 / 랜덤 / 다음 순환)
+  if (/(랜덤\s*(?:배경|무드|분위기)|아무\s*배경)/.test(text)) {
+    const pool = MOOD_ORDER.filter(id => id !== currentMood);
+    const pickedId = pool[Math.floor(Math.random() * pool.length)] || 'day';
+    const preset = MOOD_PRESETS[pickedId];
+    if (onUIAction) onUIAction({ action: 'set_mood', mood: pickedId });
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'mood_change',
+      actionSummary: `배경/무드를 랜덤으로 '${preset.label}'(으)로 변경`,
+      text: `랜덤 선택! '${preset.label}' 무드로 바꿨어, 어때?`,
+      pose: 'model',
+      expr: 'happy'
+    };
   }
 
   const moodHit = MOOD_VOICE_RULES.find(r => r.re.test(text));
@@ -489,194 +828,70 @@ export async function routeAssistantCommand(rawText, {
     if (onUIAction) onUIAction({ action: 'set_mood', mood: moodHit.id });
     return {
       handled: true,
+      tier: 'B',
       type: 'mood_change',
+      actionSummary: `실사 무드를 '${preset.label}'(으)로 변경`,
       text: `짠! '${preset.label}' 실사 무드로 바꿨어. 분위기 어때?`,
       pose: 'model',
       expr: 'happy'
     };
   }
 
-  if (/(다음\s*무드|무드\s*바꿔|배경\s*바꿔|분위기\s*바꿔|조명\s*바꿔)/.test(text)) {
+  if (/(다음\s*(?:무드|배경)|무드\s*바꿔|배경\s*바꿔|분위기\s*바꿔|조명\s*바꿔)/.test(text)) {
     const idx = Math.max(0, MOOD_ORDER.indexOf(currentMood));
     const nextId = MOOD_ORDER[(idx + 1) % MOOD_ORDER.length];
     const preset = MOOD_PRESETS[nextId];
     if (onUIAction) onUIAction({ action: 'set_mood', mood: nextId });
     return {
       handled: true,
+      tier: 'B',
       type: 'mood_change',
+      actionSummary: `배경/무드를 '${preset.label}'(으)로 변경`,
       text: `분위기 전환! '${preset.label}' 무드로 바꿨어.`,
       pose: 'wave',
       expr: 'smile'
     };
   }
 
-  if (/(무드\s*(?:열어|보여|목록|선택))/.test(text)) {
-    if (onUIAction) onUIAction({ action: 'open_mood_popover' });
-    return { handled: true, type: 'ui', text: '실사 무드 10종 선택 창을 열었어! 원하는 장소를 골라봐.', pose: 'wave', expr: 'smile' };
-  }
-
-  // 3) 카메라 시점 & 기타 패널 음성 지시
+  // B-⑥. 카메라 시점 전환
   if (/(전신\s*(?:보여|카메라|모드|으로)|멀리\s*보여)/.test(text)) {
     if (onUIAction) onUIAction({ action: 'set_camera', cam: 'full' });
-    return { handled: true, type: 'camera', text: '전신 뷰로 맞췄어!', pose: 'model', expr: 'smile' };
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'camera',
+      actionSummary: '카메라 시점을 전신 뷰로 전환',
+      text: '전신 뷰로 맞췄어!',
+      pose: 'model',
+      expr: 'smile'
+    };
   }
   if (/(상반신\s*(?:보여|카메라|모드|으로))/.test(text)) {
     if (onUIAction) onUIAction({ action: 'set_camera', cam: 'upper' });
-    return { handled: true, type: 'camera', text: '상반신 뷰로 가까이 왔어!', pose: 'wave', expr: 'smile' };
+    return {
+      handled: true,
+      tier: 'B',
+      type: 'camera',
+      actionSummary: '카메라 시점을 상반신 뷰로 전환',
+      text: '상반신 뷰로 가까이 왔어!',
+      pose: 'wave',
+      expr: 'smile'
+    };
   }
-  if (/(얼굴\s*(?:보여|클로즈업|카메라|확대)|가까이\s*보여)/.test(text)) {
+  if (/(얼굴\s*(?:보여|클로즈업|카메라|확대)|가까이\s*보여|클로즈업)/.test(text)) {
     if (onUIAction) onUIAction({ action: 'set_camera', cam: 'face' });
-    return { handled: true, type: 'camera', text: '얼굴 클로즈업! 내 표정 잘 보여?', pose: 'idle', expr: 'wink' };
-  }
-
-  if (/(비서\s*(?:닫아|꺼)|브리핑\s*(?:닫아|꺼)|창\s*(?:다\s*)?닫아|패널\s*닫아)/.test(text)) {
-    if (onUIAction) onUIAction({ action: 'close_all' });
-    return { handled: true, type: 'ui', text: '열려 있던 창을 깔끔하게 닫았어!', pose: 'idle', expr: 'smile' };
-  }
-  if (/(비서\s*(?:열어|패널|보여|켜)|할\s*일\s*탭|메모장\s*열어|타이머\s*(?:열어|창)|미니\s*게임\s*(?:열어|창))/.test(text) || /^비서$/.test(text)) {
-    let tab = 'tab-todo';
-    if (/타이머/.test(text)) tab = 'tab-pomo';
-    else if (/게임/.test(text)) tab = 'tab-game';
-    if (onUIAction) onUIAction({ action: 'open_assistant', tab });
-    return { handled: true, type: 'ui', text: 'AI 비서 패널을 열었어! 무엇을 도와줄까?', pose: 'bow', expr: 'smile' };
-  }
-  if (/(옵션\s*열어|설정\s*열어)/.test(text)) {
-    if (onUIAction) onUIAction({ action: 'open_modal', modal: 'options' });
-    return { handled: true, type: 'ui', text: '옵션 설정 창을 열었어!', pose: 'idle', expr: 'smile' };
-  }
-  if (/(포즈\s*(?:창|패널|바)\s*열어|표정\s*창\s*열어)/.test(text)) {
-    if (onUIAction) onUIAction({ action: 'open_pose_drawer' });
-    return { handled: true, type: 'ui', text: '포즈랑 표정 컨트롤 바를 열었어!', pose: 'wave', expr: 'happy' };
-  }
-
-  // 4) 브리핑 요청
-  if (/(브리핑|오늘\s*일정|날씨\s*알려|모닝\s*브리핑)/.test(text)) {
-    const briefing = await generateBriefing();
-    if (onBriefingReady) onBriefingReady(briefing);
     return {
       handled: true,
-      type: 'briefing',
-      text: briefing.speech,
-      pose: 'bow',
-      expr: 'smile',
-      data: briefing
-    };
-  }
-
-  // 5) 메모 · 할 일 조회 및 추가 명령
-  const memoMatch = text.match(/^(?:메모\s*(?:해\s*줘|추가(?:해\s*줘)?|저장(?:해\s*줘)?)|기억\s*해\s*줘)\s*[:：]?\s*(.+)$/);
-  if (memoMatch && memoMatch[1].trim()) {
-    const content = memoMatch[1].trim();
-    memory.addMemo(content);
-    if (onMemoryChanged) onMemoryChanged();
-    return {
-      handled: true,
-      type: 'memo_add',
-      text: `'${content}' 메모에 잘 적어뒀어! 내가 잊지 않고 기억할게.`,
-      pose: 'wave',
-      expr: 'smile'
-    };
-  }
-
-  const todoMatch = text.match(/^(?:할\s*일\s*(?:추가(?:해\s*줘)?|등록(?:해\s*줘)?|넣어\s*줘)|투두\s*추가(?:해\s*줘)?)\s*[:：]?\s*(.+)$/);
-  if (todoMatch && todoMatch[1].trim()) {
-    const content = todoMatch[1].trim();
-    memory.addTodo(content);
-    if (onMemoryChanged) onMemoryChanged();
-    return {
-      handled: true,
-      type: 'todo_add',
-      text: `할 일 목록에 '${content}' 추가했어! 완료하면 나한테 알려줘.`,
-      pose: 'wave',
-      expr: 'happy'
-    };
-  }
-
-  if (/^(?:할\s*일|투두)\s*(?:목록|보여\s*줘|알려\s*줘)/.test(text)) {
-    const pending = memory.getPendingTodos();
-    if (onUIAction) onUIAction({ action: 'open_assistant', tab: 'tab-todo' });
-    const summary = pending.length === 0
-      ? '남은 할 일이 하나도 없어! 아주 깔끔하네.'
-      : `남은 할 일은 ${pending.length}개야: ${pending.slice(0, 3).map(t => t.text).join(', ')}.`;
-    return { handled: true, type: 'todo_list', text: summary, pose: 'wave', expr: 'smile' };
-  }
-
-  if (/^메모\s*(?:목록|보여\s*줘|알려\s*줘)/.test(text)) {
-    const memos = memory.getAll().memos;
-    if (onUIAction) onUIAction({ action: 'open_assistant', tab: 'tab-todo' });
-    const summary = memos.length === 0
-      ? '저장된 메모가 아직 없어. 기억할 내용이 있으면 메모해줘라고 말해줘!'
-      : `최근 메모는 ${memos.length}개야: ${memos.slice(0, 3).map(m => m.text).join(', ')}.`;
-    return { handled: true, type: 'memo_list', text: summary, pose: 'wave', expr: 'smile' };
-  }
-
-  // 6) 포모도로 집중 타이머 제어
-  if (/(타이머|포모도로)\s*(?:중지|멈춰|꺼|취소|종료)/.test(text)) {
-    if (pomodoro) pomodoro.stop(true);
-    return { handled: true, type: 'pomodoro_stop', text: '집중 타이머를 중지했어. 잠깐 쉬었다가 다시 하자!', pose: 'stretch', expr: 'smile' };
-  }
-  if (/(타이머|포모도로)\s*(?:일시\s*정지|잠깐|재개|다시)/.test(text)) {
-    const paused = pomodoro ? pomodoro.togglePause() : false;
-    return {
-      handled: true,
-      type: 'pomodoro_pause',
-      text: paused ? '타이머를 잠깐 일시정지했어.' : '타이머를 다시 이어서 시작할게!',
+      tier: 'B',
+      type: 'camera',
+      actionSummary: '카메라 시점을 얼굴 클로즈업으로 전환',
+      text: '얼굴 클로즈업! 내 표정 잘 보여?',
       pose: 'idle',
-      expr: 'smile'
-    };
-  }
-  const pomoMatch = text.match(/(?:포모도로|집중\s*타이머|타이머)\s*(\d+)\s*분?/);
-  if (pomoMatch || /포모도로\s*시작/.test(text)) {
-    const mins = pomoMatch ? Math.min(60, Math.max(1, parseInt(pomoMatch[1], 10))) : 25;
-    if (pomodoro) pomodoro.start(mins);
-    return {
-      handled: true,
-      type: 'pomodoro_start',
-      text: `좋아, ${mins}분 집중 타이머 시작! 나도 옆에서 조용히 응원하고 있을게.`,
-      pose: 'sit_chair',
-      expr: 'smile'
+      expr: 'wink'
     };
   }
 
-  // 오늘의 운세
-  if (/(오늘의?\s*운세|운세\s*뽑|운세\s*봐)/.test(text)) {
-    const f = miniGame.drawFortune();
-    return {
-      handled: true,
-      type: 'fortune',
-      text: f.speech,
-      pose: f.pose,
-      expr: f.expr,
-      data: f
-    };
-  }
-
-  // 끝말잇기 시작
-  if (/끝말잇기/.test(text)) {
-    const r = miniGame.startWordChain();
-    return { handled: true, type: 'wordchain_start', ...r };
-  }
-
-  // 스무고개 시작
-  if (/스무고개/.test(text)) {
-    const r = miniGame.startTwentyQ();
-    return { handled: true, type: 'twentyq_start', ...r };
-  }
-
-  // 기본 자세 복귀 / 동작 중지 명령
-  if (/^(?:그만\s*해|멈춰|일어나|기본\s*자세|원래\s*자세|차렷|쉬어)$/.test(text)) {
-    return {
-      handled: true,
-      type: 'motion_stop',
-      text: '알았어! 이제 편안하게 기본 자세로 돌아올게.',
-      pose: 'idle',
-      expr: 'smile',
-      motion: null,
-      forceResetIdle: true
-    };
-  }
-
-  // 고품질 내장 자유 행동 16종 즉시 실행 (점프, 강아지 자세, 벤치프레스, 신전운동 등 — 오프라인/429에서도 0초 즉시 동작)
+  // B-②. 내장 16종 자유 모션 즉시 실행 (motions.js)
   const libMatch = matchLibraryMotion(text);
   if (libMatch) {
     const { id, spec } = libMatch;
@@ -700,7 +915,9 @@ export async function routeAssistantCommand(rawText, {
     };
     return {
       handled: true,
+      tier: 'B',
       type: 'library_motion',
+      actionSummary: `자유 모션 '${spec.label}' 실행`,
       text: motionLines[id] || `${spec.label} 자세 해볼게! 어때?`,
       pose: 'idle',
       expr: spec.expr || 'happy',
@@ -708,5 +925,39 @@ export async function routeAssistantCommand(rawText, {
     };
   }
 
+  // B-①. 기본 11종 포즈 명령
+  for (const rule of BASE_POSE_RULES) {
+    if (rule.re.test(text)) {
+      return {
+        handled: true,
+        tier: 'B',
+        type: 'base_pose',
+        actionSummary: `전신 포즈 '${rule.label}' 실행`,
+        text: rule.reply,
+        pose: rule.id,
+        expr: rule.expr,
+        motion: null,
+        updateCamera: true
+      };
+    }
+  }
+
+  // B-③. 8종 표정 명령
+  for (const rule of EXPR_VOICE_RULES) {
+    if (rule.re.test(text)) {
+      return {
+        handled: true,
+        tier: 'B',
+        type: 'expression',
+        actionSummary: `표정을 '${rule.label}'(으)로 변경`,
+        text: rule.reply,
+        pose: null,
+        expr: rule.id,
+        motion: null
+      };
+    }
+  }
+
+  // 해당 사항 없음 -> Tier C (풀 Gemini API)
   return null;
 }

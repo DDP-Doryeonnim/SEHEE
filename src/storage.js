@@ -28,11 +28,12 @@ function createDefaultCharacterState(charId) {
 function createDefaultState() {
   const defaultCharId = APP_CONSTANTS.DEFAULT_CHARACTER_ID;
   return {
-    apiKey: APP_CONSTANTS.DEFAULT_API_KEY || '',
+    apiKey: '',
     model: APP_CONSTANTS.DEFAULT_MODEL,
     activeCharacterId: defaultCharId,
     ttsEnabled: true,
     handsFree: false,
+    localActionAiReply: true,
     bloomEnabled: false,
     mood: 'day',
     bgmVolume: 0,
@@ -82,11 +83,14 @@ class StorageManager {
         }
       };
 
-      // 기존 저장소에 API 키가 비어 있으면 기본 키·모델 자동 반영
-      if (!merged.apiKey && APP_CONSTANTS.DEFAULT_API_KEY) {
-        merged.apiKey = APP_CONSTANTS.DEFAULT_API_KEY;
-        merged.model = APP_CONSTANTS.DEFAULT_MODEL;
-      }
+      // API 키는 오직 사용자가 옵션 모달에 입력한 값만 유지 (하드코딩 자동 주입 금지)
+      merged.apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+      merged.model = (typeof parsed.model === 'string' && parsed.model.trim())
+        ? parsed.model.trim()
+        : APP_CONSTANTS.DEFAULT_MODEL;
+      merged.localActionAiReply = typeof parsed.localActionAiReply === 'boolean'
+        ? parsed.localActionAiReply
+        : true;
 
       // 활성 캐릭터 슬롯 무결성 보정
       const cid = merged.activeCharacterId || APP_CONSTANTS.DEFAULT_CHARACTER_ID;

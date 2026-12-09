@@ -62,10 +62,26 @@ export function getCharacterById(charId) {
 }
 
 /**
- * Gemini 시스템 프롬프트 조립
- * - 캐릭터 페르소나 + 성격 프리셋 + 장기 기억 + [POSE:...][EXPR:...] 강제 출력 규칙
+ * 사용자 발화가 창의적 3D 자유 관절 모션(LLM-to-Rig) 스키마를 필요로 하는지 판별
+ * - 일반 대화에서는 18관절 JSON 스키마를 제외해 입력 토큰 절감
  */
-export function buildCharacterSystemPrompt(character, personalityKey, memoryContext = '') {
+export function needsMotionSchema(userText = '') {
+  const t = String(userText || '').trim();
+  if (!t) return false;
+  return /(자세|포즈|동작|흉내|따라\s*해|시늉|걸어|뛰어|날아|수영|스윙|휘둘러|던져|운동|체조|스트레칭|발레|태권|무술|좀비|고양이|강아지|펭귄|로봇|기타|드럼|피아노|바이올린|낚시|골프|야구|축구|농구|테니스|싸워|막아|피해|기어|굴러|돌아|흔들|춤|움직여)/.test(t);
+}
+
+/**
+ * Gemini 시스템 프롬프트 조립
+ * - 캐릭터 페르소나 + 성격 프리셋 + 장기 기억 + [POSE:...][EXPR:...] 규칙
+ * - includeMotionSchema=true일 때만 18관절 [MOTION:{...}] JSON 스키마 포함 (일반 대화 토큰 절감)
+ */
+export function buildCharacterSystemPrompt(
+  character,
+  personalityKey,
+  memoryContext = '',
+  { includeMotionSchema = false } = {}
+) {
   const p = PERSONALITY_PRESETS[personalityKey] || PERSONALITY_PRESETS.innocent;
   const lines = [
     character.personaPrompt,
@@ -73,15 +89,22 @@ export function buildCharacterSystemPrompt(character, personalityKey, memoryCont
     '[출력 형식 규칙 — 절대 엄수]',
     '1. 모든 응답의 맨 앞에 반드시 아래 형식의 감정/포즈 태그를 정확히 1회 출력한 뒤 한 칸 띄고 대사를 작성해.',
     '[POSE:IDLE|WAVE|DANCE|SIT_CHAIR|SIT_FLOOR|LIE_BACK|LIE_SIDE|STRETCH|MODEL|SHY|BOW][EXPR:NEUTRAL|SMILE|HAPPY|SHY|SURPRISED|WINK|ANGRY|SLEEPY]',
-    '예시: [POSE:WAVE][EXPR:SMILE] 안녕! 오늘 기분 좋아 보이네.',
-    '2. 사용자가 특정 동작·운동·흉내·자세(예: 점프, 수영, 좀비 걷기, 기타 치기, 골프 스윙, 비행기, 발레, 고양이 자세, 낚시 등)를 요청하면 [EXPR:...] 바로 뒤에 [MOTION:{...}] 1줄 JSON을 추가해 실제 3D 관절을 움직여.',
-    '   - 내장 프리셋 일치 시: [MOTION:{"preset":"jump|dog_crawl|cobra_stretch|superman_extension|bench_press|squat|pushup|plank|jumping_jack|kick|punch|yoga_tree|spin|run|heart|cheer"}]',
-    '   - 그 외 모든 새로운 자유 동작 시: [MOTION:{"name":"동작명","hold":false,"speed":3.5,"jump":0,"spin":0,"moveZ":0,"hips":[0,0.945,0,0,0,0],"ab":[0,0,0],"ch":[0,0,0],"hd":[0,0,0],"shL":[0,0,-0.2],"elL":[-0.2,0,0],"shR":[0,0,0.2],"elR":[-0.2,0,0],"hpL":[0,0,0],"knL":[0,0,0],"hpR":[0,0,0],"knR":[0,0,0],"osc":[["shL","x",0.6,0]]}]',
-    '   - 관절 좌표 규칙(라디안): 서기 hips.y=0.945 / 앉기 0.52 / 엎드리기 hips.rx=+1.42,y=0.35 / 천장눕기 hips.rx=-1.52,y=0.12 / 팔앞으로 sh.x=-1.4 / 만세 shL.z=-2.7,shR.z=+2.7 / 팔꿈치굽힘 el.x=-1.3 / 다리앞 hp.x=-1.4 / 무릎굽힘 kn.x=+1.4 / 점프 jump=0.45 / 회전 spin=3.5.',
-    '   - 일반 대화일 때는 [MOTION:...]을 넣지 말고 [POSE:...][EXPR:...]만 출력해.',
+    '예시: [POSE:WAVE][EXPR:SMILE] 안녕! 오늘 기분 좋아 보이네.'
+  ];
+
+  if (includeMotionSchema) {
+    lines.push(
+      '2. 사용자가 특정 동작·운동·흉내·자세(예: 좀비 걷기, 기타 치기, 골프 스윙, 수영, 비행기, 발레, 고양이 자세 등)를 요청하면 [EXPR:...] 바로 뒤에 [MOTION:{...}] 1줄 JSON을 추가해 실제 3D 관절을 움직여.',
+      '   - 내장 프리셋 일치 시: [MOTION:{"preset":"jump|dog_crawl|cobra_stretch|superman_extension|bench_press|squat|pushup|plank|jumping_jack|kick|punch|yoga_tree|spin|run|heart|cheer"}]',
+      '   - 그 외 모든 새로운 자유 동작 시: [MOTION:{"name":"동작명","hold":false,"speed":3.5,"jump":0,"spin":0,"moveZ":0,"hips":[0,0.945,0,0,0,0],"ab":[0,0,0],"ch":[0,0,0],"hd":[0,0,0],"shL":[0,0,-0.2],"elL":[-0.2,0,0],"shR":[0,0,0.2],"elR":[0,0,0],"hpL":[0,0,0],"knL":[0,0,0],"hpR":[0,0,0],"knR":[0,0,0],"osc":[["shL","x",0.6,0]]}]',
+      '   - 관절 좌표 규칙(라디안): 서기 hips.y=0.945 / 앉기 0.52 / 엎드리기 hips.rx=+1.42,y=0.35 / 천장눕기 hips.rx=-1.52,y=0.12 / 팔앞으로 sh.x=-1.4 / 만세 shL.z=-2.7,shR.z=+2.7 / 팔꿈치굽힘 el.x=-1.3 / 다리앞 hp.x=-1.4 / 무릎굽힘 kn.x=+1.4 / 점프 jump=0.45 / 회전 spin=3.5.'
+    );
+  }
+
+  lines.push(
     '3. 대사는 반드시 1~2문장의 자연스러운 한국어 구어체로 짧게 작성해.',
     '4. 대사 본문 안에 괄호 행동 묘사나 별표(*)를 넣지 마.'
-  ];
+  );
 
   if (memoryContext && memoryContext.trim()) {
     lines.push('[사용자에 대한 장기 기억 — 자연스럽게 참고하되 과장하지 말 것]');

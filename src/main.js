@@ -52,6 +52,9 @@ class SeheeApp {
     this._bindCanvasTouch();
     this._bindAudioUnlock();
 
+    // 앱 부팅 시 저장된 API 키가 있으면 토큰 소모 없이 GET /v1beta/models 1회만 호출해 콤보박스 로드
+    this._bootstrapApiModels();
+
     // 60fps 메인 루프 가동
     this.scene3d.startLoop((dt, t) => {
       this.character.update(dt, t);
@@ -559,31 +562,109 @@ class SeheeApp {
       $('btn-toggle-key-vis').textContent = isPwd ? '숨김' : '보기';
     });
 
-    // API 키 저장
-    $('btn-save-api').addEventListener('click', () => {
-      const apiKey = $('opt-api-key').value.trim();
-      const model = $('opt-model').value.trim() || APP_CONSTANTS.DEFAULT_MODEL;
-      storage.update({ apiKey, model });
+    // API 키 삭제
+    $('btn-delete-api-key').addEventListener('click', () => {
+      $('opt-api-key').value = '';
+      storage.update({ apiKey: '', model: APP_CONSTANTS.DEFAULT_MODEL });
       this.state = storage.getState();
-      this.ai.emitStatus(apiKey);
-      this._setApiHelperMsg(apiKey ? 'API 키가 안전하게 localStorage에 저장되었습니다.' : 'API 키가 비워졌습니다.', true);
+      this.ai.availableModels = [];
+      this.ai.setKeyValidated(false, '');
+      this._renderModelSelect([], APP_CONSTANTS.DEFAULT_MODEL);
+      this._setApiValidBadge('empty', '미입력');
+      this._setApiHelperMsg('API 키가 삭제되었습니다.', true);
     });
 
-    // 연결 테스트
-    $('btn-test-api').addEventListener('click', async () => {
-      const apiKey = $('opt-api-key').value.trim();
-      const model = $('opt-model').value.trim() || APP_CONSTANTS.DEFAULT_MODEL;
-      storage.update({ apiKey, model });
+    // API 키 입력 수정 시 미검증 상태로 전환
+    $('opt-api-key').addEventListener('input', () => {
+      const val = $('opt-api-key').value.trim();
+      if (!val) {
+        this._setApiValidBadge('empty', '미입력');
+      } else {
+        this._setApiValidBadge('empty', '검증 필요');
+      }
+    });
+
+    // 3단계 API 키 검증 & 사용 가능한 모델 전체 불러오기
+    $('btn-validate-api').addEventListener('click', async () => {
+      const rawKey = $('opt-api-key').value.trim();
+      const preferredModel = $('opt-model').value || this.state.model || APP_CONSTANTS.DEFAULT_MODEL;
+      this._setApiValidBadge('checking', '검증 중...');
+      this._setApiHelperMsg('1단계 형식 → 2단계 모델 목록 조회 → 3단계 생성 핑 검증 중...', null);
+
+      const res = await this.ai.validateApiKeyAndLoadModels(rawKey, preferredModel);
+
+      if (res.models && res.models.length > 0) {
+        this._renderModelSelect(res.models, res.selectedModel);
+      } else if (!res.ok && res.step <= 2) {
+        this._renderModelSelect([], APP_CONSTANTS.DEFAULT_MODEL);
+      }
+
+      if (res.ok) {
+        storage.update({ apiKey: rawKey, model: res.selectedModel });
+        this.state = storage.getState();
+        this._setApiValidBadge('valid', `유효함 (모델 ${res.models.length}개 사용 가능)`);
+        this._setApiHelperMsg(res.message, true);
+      } else {
+        // 키가 잘못된 경우 빈 상태가 아니면 기존 저장 키를 강제 덮어쓰지 않음 (잘못된 키 저장 방지)
+        if (res.badge === 'empty') {
+          storage.update({ apiKey: '' });
+          this.state = storage.getState();
+        }
+        const badgeLabel = {
+          empty: '미입력',
+          invalid: '잘못된 API 키',
+          quota: '할당량 초과(429)',
+          network: '네트워크 오류'
+        }[res.badge] || '검증 실패';
+        this._setApiValidBadge(res.badge || 'invalid', badgeLabel);
+        this._setApiHelperMsg(res.message, false);
+      }
+    });
+
+    // 모델 콤보박스 변경 시 즉시 localStorage 저장
+    $('opt-model').addEventListener('change', e => {
+      const selected = e.target.value || APP_CONSTANTS.DEFAULT_MODEL;
+      storage.update({ model: selected });
       this.state = storage.getState();
-      this._setApiHelperMsg('연결 테스트 중...', null);
-      const res = await this.ai.testConnection(apiKey, model);
-      this._setApiHelperMsg(res.message, res.ok);
+      this._setApiHelperMsg(`모델이 '${selected}'(으)로 저장되었습니다. 필요 시 연결 테스트를 눌러 확인하세요.`, true);
+    });
+
+    // 선택 모델 3단계 경량 생성 핑 연결 테스트
+    $('btn-test-api').addEventListener('click', async () => {
+      const rawKey = $('opt-api-key').value.trim() || this.state.apiKey;
+      const model = $('opt-model').value || APP_CONSTANTS.DEFAULT_MODEL;
+      this._setApiValidBadge('checking', '검증 중...');
+      this._setApiHelperMsg(`'${model}' 모델 경량 생성 핑 테스트 중...`, null);
+
+      const res = await this.ai.pingSelectedModel(rawKey, model);
+      if (res.ok) {
+        storage.update({ apiKey: rawKey, model });
+        this.state = storage.getState();
+        const cnt = this.ai.availableModels.length;
+        this._setApiValidBadge('valid', cnt > 0 ? `유효함 (모델 ${cnt}개 사용 가능)` : '유효함');
+        this._setApiHelperMsg(res.message, true);
+      } else {
+        const badgeLabel = {
+          empty: '미입력',
+          invalid: '잘못된 API 키',
+          quota: '할당량 초과(429)',
+          network: '네트워크 오류'
+        }[res.badge] || '연결 실패';
+        this._setApiValidBadge(res.badge || 'invalid', badgeLabel);
+        this._setApiHelperMsg(res.message, false);
+      }
     });
 
     // 쿨다운 초기화
     $('btn-reset-cooldown').addEventListener('click', () => {
       this.ai.resetCooldown(this.state.apiKey);
       this._setApiHelperMsg('휴식 쿨다운이 초기화되었습니다.', true);
+    });
+
+    // 로컬 명령 시 AI 짧은 대답 ON/OFF 토글
+    $('opt-local-ai-reply').addEventListener('change', e => {
+      storage.update({ localActionAiReply: e.target.checked });
+      this.state = storage.getState();
     });
 
     // 캐릭터 변경
@@ -672,6 +753,10 @@ class SeheeApp {
       this.ai.clearHistory();
       this.ai.resetCooldown('');
       storage.resetAll();
+      this.ai.availableModels = [];
+      this.ai.setKeyValidated(false, '');
+      this._renderModelSelect([], APP_CONSTANTS.DEFAULT_MODEL);
+      this._setApiValidBadge('empty', '미입력');
       this._applySavedState();
       this._populateVoiceSelect();
       this.showToast('모든 데이터가 초기화되었습니다.');
@@ -699,12 +784,97 @@ class SeheeApp {
     sel.value = savedName;
   }
 
+  /**
+   * 앱 초기 부팅 시 저장된 API 키가 있으면 토큰 소모 없이 GET /v1beta/models만 1회 호출해 콤보박스 로드
+   */
+  async _bootstrapApiModels() {
+    this.state = storage.getState();
+    const savedKey = (this.state.apiKey || '').trim();
+    const savedModel = this.state.model || APP_CONSTANTS.DEFAULT_MODEL;
+
+    if (!savedKey) {
+      this.ai.setKeyValidated(false, '');
+      this._renderModelSelect([], APP_CONSTANTS.DEFAULT_MODEL);
+      this._setApiValidBadge('empty', '미입력');
+      return;
+    }
+
+    this._renderModelSelect([], savedModel);
+    this._setApiValidBadge('checking', '검증 중...');
+    const res = await this.ai.fetchAvailableModels(savedKey);
+
+    if (res.ok) {
+      const chosen = res.models.some(m => m.id === savedModel)
+        ? savedModel
+        : (res.models.some(m => m.id === APP_CONSTANTS.DEFAULT_MODEL) ? APP_CONSTANTS.DEFAULT_MODEL : res.models[0].id);
+      this._renderModelSelect(res.models, chosen);
+      if (chosen !== savedModel) {
+        storage.update({ model: chosen });
+        this.state = storage.getState();
+      }
+      this.ai.setKeyValidated(true, savedKey);
+      this._setApiValidBadge('valid', `유효함 (모델 ${res.models.length}개 사용 가능)`);
+    } else {
+      this.ai.setKeyValidated(false, savedKey);
+      const badgeLabel = {
+        empty: '미입력',
+        invalid: '잘못된 API 키',
+        quota: '할당량 초과(429)',
+        network: '네트워크 오류'
+      }[res.badge] || '검증 필요';
+      this._setApiValidBadge(res.badge || 'invalid', badgeLabel);
+    }
+  }
+
+  _renderModelSelect(models = [], selectedId = APP_CONSTANTS.DEFAULT_MODEL) {
+    const sel = $('opt-model');
+    if (!sel) return;
+    sel.innerHTML = '';
+
+    const defId = APP_CONSTANTS.DEFAULT_MODEL;
+    if (!Array.isArray(models) || models.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = selectedId || defId;
+      opt.textContent = (selectedId || defId) === defId
+        ? `${defId} (기본 권장)`
+        : `${selectedId} (기본)`;
+      sel.appendChild(opt);
+      sel.value = opt.value;
+      return;
+    }
+
+    models.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.id === defId
+        ? `${m.id} (기본 권장)`
+        : (m.displayName && m.displayName !== m.id ? `${m.id} — ${m.displayName}` : m.id);
+      sel.appendChild(opt);
+    });
+
+    if (models.some(m => m.id === selectedId)) {
+      sel.value = selectedId;
+    } else if (models.some(m => m.id === defId)) {
+      sel.value = defId;
+    } else {
+      sel.value = models[0].id;
+    }
+  }
+
+  _setApiValidBadge(state, label) {
+    const el = $('api-valid-badge');
+    if (!el) return;
+    el.className = `api-valid-badge ${state || 'empty'}`;
+    el.textContent = label;
+  }
+
   _syncOptionsForm() {
     this.state = storage.getState();
     this.charState = storage.getCharacterState(this.activeChar.id);
 
     $('opt-api-key').value = this.state.apiKey || '';
-    $('opt-model').value = this.state.model || APP_CONSTANTS.DEFAULT_MODEL;
+    this._renderModelSelect(this.ai.availableModels, this.state.model || APP_CONSTANTS.DEFAULT_MODEL);
+    $('opt-local-ai-reply').checked = this.state.localActionAiReply !== false;
     $('opt-character').value = this.activeChar.id;
     $('opt-personality').value = this.charState.personality || 'innocent';
     $('opt-tts-toggle').checked = Boolean(this.state.ttsEnabled);
@@ -929,6 +1099,20 @@ class SeheeApp {
       case 'open_mood_popover':
         $('mood-popover').classList.remove('hidden');
         break;
+      case 'close_mood_popover':
+        $('mood-popover').classList.add('hidden');
+        break;
+      case 'set_bloom':
+        storage.update({ bloomEnabled: Boolean(cmd.enabled) });
+        this.state = storage.getState();
+        this.scene3d.setBloom(Boolean(cmd.enabled));
+        if ($('opt-bloom-toggle')) $('opt-bloom-toggle').checked = Boolean(cmd.enabled);
+        break;
+      case 'set_ui_hidden':
+        $('hud-layer').classList.toggle('hud-hidden', Boolean(cmd.hidden));
+        $('btn-ui-restore').classList.toggle('hidden', !cmd.hidden);
+        if (cmd.hidden) $('mood-popover').classList.add('hidden');
+        break;
       case 'open_pose_drawer':
         $('pose-drawer').classList.remove('hidden');
         $('dock-pose').classList.add('active');
@@ -1073,7 +1257,10 @@ class SeheeApp {
     );
   }
 
-  performResponse(text, pose = 'idle', expr = 'smile', motion = null) {
+  /**
+   * 3D 포즈/모션/표정만 0ms 즉시 적용 (TTS 발화와 분리해 Tier B 1차 즉시 선실행에 활용)
+   */
+  _applyVisualAction(pose = 'idle', expr = 'smile', motion = null, { updateCamera = false } = {}) {
     this._cancelAutoReturn();
     this.manualPoseLocked = false;
 
@@ -1086,10 +1273,8 @@ class SeheeApp {
       this.character.setCustomMotion(resolvedMotion);
       document.querySelectorAll('#pose-bar button[data-pose]').forEach(b => b.classList.remove('active'));
       if (expr) this.setExprAndSync(expr);
-      this.speakAndShow(text);
 
-      // 바닥 자세 전환 시 카메라 자동 조정
-      if (Boolean(resolvedMotion.isLow) !== prevLow) {
+      if (Boolean(resolvedMotion.isLow) !== prevLow || updateCamera) {
         setTimeout(() => this.scene3d.applyCameraPreset(this.scene3d.currentCamMode, this.character), 200);
       }
 
@@ -1100,10 +1285,11 @@ class SeheeApp {
       return;
     }
 
-    this.character.clearCustomMotion();
-    if (pose) this.setPoseAndSync(pose, prevLow);
+    if (pose !== null) {
+      this.character.clearCustomMotion();
+      this.setPoseAndSync(pose, prevLow || updateCamera);
+    }
     if (expr) this.setExprAndSync(expr);
-    this.speakAndShow(text);
 
     // 앉기/눕기 같은 지속 포즈가 아닌 제스처성 반응은 대화 후 자연스럽게 대기 자세로 복귀
     const stayPoses = new Set(['sit_chair', 'sit_floor', 'lie_back', 'lie_side']);
@@ -1111,6 +1297,11 @@ class SeheeApp {
       this.pendingReturnToIdle = true;
       this._scheduleReturnToIdle(4000);
     }
+  }
+
+  performResponse(text, pose = 'idle', expr = 'smile', motion = null, opts = {}) {
+    this._applyVisualAction(pose, expr, motion, opts);
+    this.speakAndShow(text);
   }
 
   showToast(msg) {
@@ -1152,15 +1343,16 @@ class SeheeApp {
   }
 
   /**
-   * 사용자 음성/텍스트 입력 통합 파이프라인
+   * 사용자 음성/텍스트 입력 통합 파이프라인 (Tier A / Tier B / Tier C 3단계 API 최소화)
    */
   async handleUserInput(rawText) {
     const text = String(rawText || '').trim();
     if (!text || this.aiBusy) return;
 
     this.voice.unlockAudio();
+    this.state = storage.getState();
 
-    // 1) 음성 통합 명령 라우팅 (드레스룸 · 브리핑 · 비서 · 실사 무드 10종 · AR · 카메라 · 자유 모션)
+    // 1) Tier A & Tier B 통합 로컬 명령 라우팅
     const toolResult = await routeAssistantCommand(text, {
       miniGame: this.miniGame,
       pomodoro: this.pomodoro,
@@ -1173,12 +1365,52 @@ class SeheeApp {
     if (toolResult && toolResult.handled) {
       this._renderGameBanner();
       this.addAffection(1);
-      this.performResponse(toolResult.text, toolResult.pose, toolResult.expr, toolResult.motion || null);
+
+      // [Tier A] 순수 UI/시스템/미니게임 — API 호출 0회, 즉시 로컬 실행 및 안내
+      if (toolResult.tier === 'A') {
+        this.performResponse(toolResult.text, toolResult.pose, toolResult.expr, toolResult.motion || null);
+        return;
+      }
+
+      // [Tier B] 1차 자체 기능 0ms 선실행 완료 (포즈/모션/표정 즉시 적용)
+      this._applyVisualAction(
+        toolResult.pose,
+        toolResult.expr,
+        toolResult.motion || null,
+        { updateCamera: Boolean(toolResult.updateCamera) }
+      );
+
+      // [Tier B] 2차 초경량 API 짧은 대답 (토글 ON + 키 검증 완료 + 쿨다운 아님 + 온라인일 때만 호출)
+      const canShortAi =
+        this.state.localActionAiReply !== false &&
+        Boolean(this.state.apiKey) &&
+        this.ai.keyValidated &&
+        !this.ai.isInCooldown() &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+      if (!canShortAi) {
+        this.speakAndShow(toolResult.text);
+        return;
+      }
+
+      this.aiBusy = true;
+      try {
+        const shortReply = await this.ai.generateShortActionReply({
+          userInput: text,
+          actionSummary: toolResult.actionSummary || toolResult.text,
+          apiKey: this.state.apiKey,
+          model: this.state.model,
+          character: this.activeChar,
+          personality: this.charState.personality
+        });
+        this.speakAndShow(shortReply || toolResult.text);
+      } finally {
+        this.aiBusy = false;
+      }
       return;
     }
 
-    // 2) Gemini 무료 REST API 호출 (실패/429/키 미입력 시 즉시 로컬 폴백)
-    this.state = storage.getState();
+    // 2) [Tier C] 풀 Gemini 무료 REST API 호출 (일반 대화·미등록 창의 행동 / 실패 시 로컬 폴백)
     this.aiBusy = true;
     this.showSubtitle('생각 중이야...');
 
