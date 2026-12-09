@@ -1,0 +1,11 @@
+# OS 및 에디터 임시 파일
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# 로그 파일
+*.log
+npm-debug.log*

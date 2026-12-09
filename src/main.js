@@ -1,0 +1,1282 @@
+/**
+ * SEHEE-3D 메인 애플리케이션 컨트롤러
+ * - 3D 씬, 캐릭터 리깅, Raycaster 부위별 터치, STT/TTS + 립싱크,
+ *   Gemini 무료 API + 429 로컬 폴백, 드레스룸, 포즈/표정, 비서 기능, 옵션 모달 통합
+ */
+
+import {
+  APP_CONSTANTS,
+  OUTFIT_LIST,
+  OUTFIT_TINTS,
+  PERSONALITY_PRESETS,
+  TOUCH_PART_META,
+  MOOD_PRESETS,
+  MOOD_ORDER,
+  getAffectionLevelInfo
+} from './config.js';
+import { getCharacterRoster, getCharacterById } from './characters.js';
+import { pickTouchDialogue, pickFallbackDialogue, EVENT_DIALOGUES } from './dialogues.js';
+import { storage } from './storage.js';
+import { memory } from './memory.js';
+import { Scene3D } from './scene3d.js';
+import { CharacterController } from './character.js';
+import { VoiceManager } from './voice.js';
+import { GeminiAIClient } from './ai.js';
+import { generateBriefing, PomodoroTimer, MiniGameEngine, routeAssistantCommand } from './tools.js';
+
+// ================= DOM 헬퍼 =================
+const $ = id => document.getElementById(id);
+
+class SeheeApp {
+  constructor() {
+    this.state = storage.getState();
+    this.activeChar = getCharacterById(this.state.activeCharacterId);
+    this.charState = storage.getCharacterState(this.activeChar.id);
+
+    this.subtitleTimer = null;
+    this.toastTimer = null;
+    this.autoReturnTimer = null;
+    this.followUpExprTimer = null;
+    this.pendingReturnToIdle = false;
+    this.minReturnAt = 0;
+    this.manualPoseLocked = false;
+    this.lastTouchTime = 0;
+    this.lastTouchVariantIdx = {};
+    this.pointerDownPos = null;
+    this.manualLipsyncTest = false;
+    this.aiBusy = false;
+
+    this._initCore();
+    this._initUI();
+    this._applySavedState();
+    this._bindCanvasTouch();
+    this._bindAudioUnlock();
+
+    // 60fps 메인 루프 가동
+    this.scene3d.startLoop((dt, t) => {
+      this.character.update(dt, t);
+    });
+
+    // 첫 인사 자막 표시 (자동 재생 정책 준수: 첫 터치 전에는 자막만 표시)
+    const greet = this.activeChar.greetings?.[this.charState.personality] || '안녕! 기다리고 있었어.';
+    this.showSubtitle(greet);
+  }
+
+  _initCore() {
+    const canvasContainer = $('canvas-container');
+    this.scene3d = new Scene3D(canvasContainer);
+    this.character = new CharacterController(this.scene3d);
+
+    this.ai = new GeminiAIClient({
+      onStatusChange: info => this._renderAiStatus(info)
+    });
+
+    this.voice = new VoiceManager({
+      onTalkingChange: talking => {
+        if (!this.manualLipsyncTest) {
+          this.character.setTalking(talking);
+        }
+        // 발화가 끝나고 자동 복귀 예약 중이면 최소 동작 유지 시간 보장 후 자연스럽게 대기 자세 복귀
+        if (!talking && this.pendingReturnToIdle && !this.manualPoseLocked) {
+          const remain = Math.max(1100, this.minReturnAt - Date.now());
+          this._scheduleReturnToIdle(remain);
+        }
+      },
+      onListenStateChange: (listening, interim) => {
+        $('btn-mic').classList.toggle('listening', listening);
+        $('mic-wave-bar').classList.toggle('hidden', !listening);
+        $('mic-interim-text').textContent = interim || '듣고 있어요...';
+      },
+      onTranscript: text => {
+        this.handleUserInput(text);
+      },
+      onSttError: code => {
+        if (code === 'mic_denied') {
+          const fb = pickFallbackDialogue('mic_denied', this.charState.personality);
+          this.performResponse(fb.text, fb.pose, fb.expr);
+          this.openKeyboardInput(true);
+        } else {
+          this.showToast('음성 인식을 다시 시도해 주세요.');
+        }
+      },
+      onUnsupported: () => {
+        this.showToast('이 브라우저는 음성 인식을 지원하지 않아 키보드 입력창을 열었습니다.');
+        this.openKeyboardInput(true);
+      },
+      onVoicesLoaded: () => {
+        this._populateVoiceSelect();
+      }
+    });
+
+    this.miniGame = new MiniGameEngine();
+
+    this.pomodoro = new PomodoroTimer({
+      onTick: (_sec, formatted) => {
+        $('pomo-hud-time').textContent = formatted;
+        $('pomo-modal-time').textContent = formatted;
+      },
+      onStateChange: st => {
+        $('pomo-hud').classList.toggle('hidden', !st.active);
+        $('pomo-hud-pause').textContent = st.paused ? '▶' : '⏸';
+        if (st.active) {
+          $('pomo-modal-status').textContent = st.paused
+            ? '타이머가 일시정지되었어요.'
+            : '집중 진행 중! 세희가 옆에서 조용히 함께하고 있어요.';
+        } else {
+          $('pomo-modal-status').textContent = '집중 시간을 선택하면 세희가 옆에서 함께 집중해 줘요. (완료 시 호감도 +5)';
+        }
+      },
+      onComplete: () => {
+        const msg = EVENT_DIALOGUES.pomodoroDone[Math.floor(Math.random() * EVENT_DIALOGUES.pomodoroDone.length)];
+        this.addAffection(5);
+        this.performResponse(msg, 'dance', 'happy');
+        this.showToast('🎉 포모도로 완료! 호감도 +5');
+      }
+    });
+  }
+
+  _bindAudioUnlock() {
+    const unlockOnce = () => {
+      this.voice.unlockAudio();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('touchstart', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('touchstart', unlockOnce, { passive: true });
+  }
+
+  /**
+   * 3D 캔버스 Raycaster 부위별 터치 (드래그 8px 미만 탭 + 1.5초 쿨다운)
+   */
+  _bindCanvasTouch() {
+    const dom = this.scene3d.renderer.domElement;
+
+    dom.addEventListener('pointerdown', e => {
+      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    });
+
+    dom.addEventListener('pointerup', e => {
+      if (!this.pointerDownPos) return;
+      const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+      this.pointerDownPos = null;
+
+      // 드래그 회전과 구분 (8px 미만 탭만 부위 터치로 판정)
+      if (dist >= APP_CONSTANTS.TOUCH_DRAG_THRESHOLD_PX) return;
+
+      const now = Date.now();
+      if (now - this.lastTouchTime < APP_CONSTANTS.TOUCH_COOLDOWN_MS) return;
+
+      const part = this.character.raycastPart(e.clientX, e.clientY, dom, this.scene3d.camera);
+      if (!part) return;
+
+      this.lastTouchTime = now;
+      this._handleBodyPartTouch(part);
+    });
+  }
+
+  _handleBodyPartTouch(part) {
+    const meta = TOUCH_PART_META[part];
+    if (!meta) return;
+
+    // 기존 자동 복귀·후속 표정 타이머 초기화
+    this._cancelAutoReturn();
+    this.manualPoseLocked = false;
+
+    // 1단계: 즉각 움찔(Flinch) 물리 반사 실행
+    this.character.triggerTouchFlinch(part);
+
+    // 2단계: 부위별 다양한 반응 포즈·표정 중 직전과 다른 변주 선택
+    const variants = meta.variants && meta.variants.length > 0 ? meta.variants : [meta];
+    let idx = Math.floor(Math.random() * variants.length);
+    if (variants.length > 1 && idx === this.lastTouchVariantIdx[part]) {
+      idx = (idx + 1) % variants.length;
+    }
+    this.lastTouchVariantIdx[part] = idx;
+    const chosen = variants[idx];
+
+    const line = pickTouchDialogue(part);
+    const reactionPose = chosen.pose || meta.pose || 'idle';
+    const reactionExpr = chosen.expr || meta.expr || 'smile';
+
+    this.setPoseAndSync(reactionPose, false);
+    this.setExprAndSync(reactionExpr);
+
+    if (chosen.headNod || meta.headNod) {
+      this.character.triggerHeadNod();
+    }
+
+    const followExpr = chosen.followUpExpr || meta.followUpExpr;
+    if (followExpr) {
+      this.followUpExprTimer = setTimeout(() => {
+        if (this.character.currentExpr === reactionExpr) {
+          this.setExprAndSync(followExpr);
+        }
+      }, meta.followUpDelayMs || 850);
+    }
+
+    this.addAffection(meta.affectionDelta || 1);
+    this.speakAndShow(line);
+
+    // 3단계: 터치 반응 후 자연스럽게 기본 대기 자세(idle)로 자동 복귀 예약
+    this.pendingReturnToIdle = true;
+    this.minReturnAt = Date.now() + 2600;
+    // TTS가 꺼져 있거나 아주 짧을 때도 확실히 복귀하도록 안전 타이머 병행
+    this._scheduleReturnToIdle(3600);
+  }
+
+  _cancelAutoReturn() {
+    clearTimeout(this.autoReturnTimer);
+    clearTimeout(this.followUpExprTimer);
+    this.autoReturnTimer = null;
+    this.followUpExprTimer = null;
+    this.pendingReturnToIdle = false;
+  }
+
+  _scheduleReturnToIdle(delayMs = 3200) {
+    clearTimeout(this.autoReturnTimer);
+    this.autoReturnTimer = setTimeout(() => {
+      if (this.manualPoseLocked || this.voice.isSpeaking) {
+        if (this.voice.isSpeaking && !this.manualPoseLocked) {
+          this._scheduleReturnToIdle(1200);
+        }
+        return;
+      }
+      const wasLow = this.character.isLowPose();
+      this.pendingReturnToIdle = false;
+      this.character.clearCustomMotion();
+      this.setPoseAndSync('idle', wasLow);
+      this.setExprAndSync('neutral');
+    }, delayMs);
+  }
+
+  /**
+   * 저장된 설정 및 캐릭터 상태 복원
+   */
+  _applySavedState() {
+    this.state = storage.getState();
+    this.activeChar = getCharacterById(this.state.activeCharacterId);
+    this.charState = storage.getCharacterState(this.activeChar.id);
+
+    // 3D 캐릭터 외형/GLB 로더 적용
+    this.character.applyCharacterSpec(this.activeChar);
+    this.character.setOutfit(this.charState.outfit);
+    this.character.setOutfitTint(this.charState.tint);
+
+    // 씬 설정 복원
+    this.scene3d.setBloom(this.state.bloomEnabled);
+    this.scene3d.setMood(this.state.mood);
+
+    // 음성 설정 복원
+    this.voice.setTtsEnabled(this.state.ttsEnabled);
+    this.voice.setHandsFree(this.state.handsFree);
+    this.voice.setBgmVolume(this.state.bgmVolume);
+
+    // 상태 표시 동기화
+    this.ai.emitStatus(this.state.apiKey);
+    this._renderAffection();
+    this._renderDressroom();
+    this._renderMemoryLists();
+    this._syncOptionsForm();
+    this._syncMoodButtons();
+    $('subtitle-speaker').textContent = this.activeChar.name;
+  }
+
+  _initUI() {
+    // 1. 카메라 프리셋 버튼
+    document.querySelectorAll('.cam-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.cam-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.scene3d.applyCameraPreset(btn.dataset.cam, this.character);
+      });
+    });
+
+    // 2. 상단 우측 버튼들
+    $('btn-briefing').addEventListener('click', () => this.runBriefing());
+    $('btn-close-briefing').addEventListener('click', () => $('briefing-card').classList.add('hidden'));
+
+    $('btn-mood-ar').addEventListener('click', e => {
+      e.stopPropagation();
+      $('mood-popover').classList.toggle('hidden');
+    });
+
+    $('quick-mood-grid').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-mood]');
+      if (!btn) return;
+      this.setMood(btn.dataset.mood);
+    });
+
+    // 실사 모드 무드 10종 팝오버 및 옵션 셀렉트 동적 생성
+    this._buildMoodControls();
+
+    $('btn-quick-ar').addEventListener('click', () => this.toggleAR(!this.scene3d.arEnabled));
+
+    $('btn-options').addEventListener('click', () => {
+      $('mood-popover').classList.add('hidden');
+      this._syncOptionsForm();
+      this._populateVoiceSelect();
+      $('modal-options').classList.remove('hidden');
+    });
+
+    $('btn-ui-hide').addEventListener('click', () => {
+      $('hud-layer').classList.add('hud-hidden');
+      $('btn-ui-restore').classList.remove('hidden');
+      $('mood-popover').classList.add('hidden');
+    });
+
+    $('btn-ui-restore').addEventListener('click', () => {
+      $('hud-layer').classList.remove('hud-hidden');
+      $('btn-ui-restore').classList.add('hidden');
+    });
+
+    // 호감도 뱃지 클릭 시 정보 토스트
+    $('affection-badge').addEventListener('click', () => {
+      const info = getAffectionLevelInfo(this.charState.affection);
+      this.showToast(`${this.activeChar.name} ♥ Lv.${info.level} '${info.title}' (${info.points} / ${info.nextPoints}pt)`);
+    });
+
+    // 포모도로 상단 HUD 버튼
+    $('pomo-hud-pause').addEventListener('click', () => this.pomodoro.togglePause());
+    $('pomo-hud-stop').addEventListener('click', () => {
+      this.pomodoro.stop(true);
+      this.showToast('집중 타이머를 중지했어요.');
+    });
+
+    // 3. 우측 슬림 독
+    $('dock-dressroom').addEventListener('click', () => {
+      this._renderDressroom();
+      $('modal-dressroom').classList.remove('hidden');
+    });
+
+    $('dock-pose').addEventListener('click', () => {
+      const drawer = $('pose-drawer');
+      const hidden = drawer.classList.toggle('hidden');
+      $('dock-pose').classList.toggle('active', !hidden);
+      // 하단 UI 겹침 방지: 포즈 패널 열면 키보드 입력창 닫기
+      if (!hidden) this.openKeyboardInput(false);
+    });
+    $('btn-close-pose').addEventListener('click', () => {
+      $('pose-drawer').classList.add('hidden');
+      $('dock-pose').classList.remove('active');
+    });
+
+    $('dock-assistant').addEventListener('click', () => {
+      this._renderMemoryLists();
+      this._renderGameBanner();
+      $('modal-assistant').classList.remove('hidden');
+    });
+
+    // 4. 포즈(11종) · 표정(8종) · 립싱크 테스트
+    $('pose-bar').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-pose]');
+      if (!btn) return;
+      this._cancelAutoReturn();
+      // 사용자가 수동으로 선택한 포즈는 유지 (대기 선택 시 잠금 해제)
+      this.manualPoseLocked = btn.dataset.pose !== 'idle';
+      this.setPoseAndSync(btn.dataset.pose, true);
+    });
+
+    $('expr-bar').addEventListener('click', e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.id === 'btn-lipsync-test') {
+        this.manualLipsyncTest = !this.manualLipsyncTest;
+        this.character.setTalking(this.manualLipsyncTest);
+        btn.classList.toggle('toggle-on', this.manualLipsyncTest);
+        btn.textContent = this.manualLipsyncTest ? '립싱크 ON' : '립싱크 테스트';
+        return;
+      }
+      if (btn.dataset.expr) {
+        this.setExprAndSync(btn.dataset.expr);
+      }
+    });
+
+    // 5. 하단 액션 바 (마이크 / 키보드 / 비전)
+    $('btn-mic').addEventListener('click', () => {
+      this.voice.startListening();
+    });
+
+    $('btn-keyboard').addEventListener('click', () => {
+      const form = $('chat-input-form');
+      const willOpen = form.classList.contains('hidden');
+      this.openKeyboardInput(willOpen);
+    });
+
+    $('chat-input-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const input = $('chat-input');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      this.handleUserInput(text);
+    });
+
+    $('btn-vision').addEventListener('click', () => {
+      $('vision-file-input').value = '';
+      $('vision-file-input').click();
+    });
+
+    $('vision-file-input').addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      if (file) this.handleVisionFile(file);
+    });
+
+    // 6. 모달 닫기 공통 (닫기 버튼 + 백드롭 클릭)
+    document.querySelectorAll('.modal-close').forEach(btn => {
+      btn.addEventListener('click', () => {
+        $(btn.dataset.close)?.classList.add('hidden');
+      });
+    });
+    document.querySelectorAll('.modal-backdrop').forEach(bd => {
+      bd.addEventListener('click', e => {
+        if (e.target === bd) bd.classList.add('hidden');
+      });
+    });
+
+    // 팝오버 외부 클릭 닫기
+    document.addEventListener('click', e => {
+      const pop = $('mood-popover');
+      if (!pop.classList.contains('hidden') && !pop.contains(e.target) && e.target.id !== 'btn-mood-ar') {
+        pop.classList.add('hidden');
+      }
+    });
+
+    // 7. 비서 패널 탭 & 기능 바인딩
+    this._bindAssistantModal();
+
+    // 8. 옵션 모달 바인딩
+    this._bindOptionsModal();
+  }
+
+  _bindAssistantModal() {
+    $('assistant-tabs').addEventListener('click', e => {
+      const btn = e.target.closest('.tab-btn');
+      if (!btn) return;
+      document.querySelectorAll('#assistant-tabs .tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('#modal-assistant .tab-pane').forEach(p => p.classList.add('hidden'));
+      $(btn.dataset.tab)?.classList.remove('hidden');
+    });
+
+    // 할 일 추가
+    $('todo-add-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const input = $('todo-input');
+      if (!input.value.trim()) return;
+      memory.addTodo(input.value.trim());
+      input.value = '';
+      this._renderMemoryLists();
+    });
+
+    // 메모 추가
+    $('memo-add-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const input = $('memo-input');
+      if (!input.value.trim()) return;
+      memory.addMemo(input.value.trim());
+      input.value = '';
+      this._renderMemoryLists();
+    });
+
+    // 포모도로 프리셋 시작
+    document.querySelectorAll('.pomo-start-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mins = parseInt(btn.dataset.min, 10) || 25;
+        this.pomodoro.start(mins);
+        $('modal-assistant').classList.add('hidden');
+        const msg = EVENT_DIALOGUES.pomodoroStart[Math.floor(Math.random() * EVENT_DIALOGUES.pomodoroStart.length)];
+        this.performResponse(`${mins}분 타이머 시작! ${msg}`, 'sit_chair', 'smile');
+      });
+    });
+
+    $('btn-pomo-pause').addEventListener('click', () => this.pomodoro.togglePause());
+    $('btn-pomo-stop').addEventListener('click', () => {
+      this.pomodoro.stop(true);
+      this.showToast('타이머를 중지했어요.');
+    });
+
+    // 미니게임 3종
+    $('btn-game-fortune').addEventListener('click', () => {
+      const f = this.miniGame.drawFortune();
+      const box = $('fortune-result-box');
+      box.classList.remove('hidden');
+      box.innerHTML =
+        `<strong>${f.grade} (${f.score}점)</strong><br>` +
+        `${f.msg}<br>` +
+        `<small>행운 아이템: ${f.item} · 행운 색상: ${f.color}</small>`;
+      this.performResponse(f.speech, f.pose, f.expr);
+    });
+
+    $('btn-game-wordchain').addEventListener('click', () => {
+      const r = this.miniGame.startWordChain();
+      this._renderGameBanner();
+      $('modal-assistant').classList.add('hidden');
+      this.openKeyboardInput(true);
+      this.performResponse(r.text, r.pose, r.expr);
+    });
+
+    $('btn-game-twentyq').addEventListener('click', () => {
+      const r = this.miniGame.startTwentyQ();
+      this._renderGameBanner();
+      $('modal-assistant').classList.add('hidden');
+      this.openKeyboardInput(true);
+      this.performResponse(r.text, r.pose, r.expr);
+    });
+
+    $('btn-game-stop').addEventListener('click', () => {
+      this.miniGame.stopGame();
+      this._renderGameBanner();
+      this.showToast('진행 중인 게임을 종료했어요.');
+    });
+  }
+
+  _bindOptionsModal() {
+    // 캐릭터 드롭다운 초기화
+    const charSelect = $('opt-character');
+    charSelect.innerHTML = '';
+    getCharacterRoster().forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.id;
+      opt.textContent = `${c.name} (${c.englishName})`;
+      charSelect.appendChild(opt);
+    });
+
+    // 성격 프리셋 드롭다운 초기화
+    const persSelect = $('opt-personality');
+    persSelect.innerHTML = '';
+    Object.values(PERSONALITY_PRESETS).forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.label;
+      persSelect.appendChild(opt);
+    });
+
+    // API 키 보기/숨기기
+    $('btn-toggle-key-vis').addEventListener('click', () => {
+      const inp = $('opt-api-key');
+      const isPwd = inp.type === 'password';
+      inp.type = isPwd ? 'text' : 'password';
+      $('btn-toggle-key-vis').textContent = isPwd ? '숨김' : '보기';
+    });
+
+    // API 키 저장
+    $('btn-save-api').addEventListener('click', () => {
+      const apiKey = $('opt-api-key').value.trim();
+      const model = $('opt-model').value.trim() || APP_CONSTANTS.DEFAULT_MODEL;
+      storage.update({ apiKey, model });
+      this.state = storage.getState();
+      this.ai.emitStatus(apiKey);
+      this._setApiHelperMsg(apiKey ? 'API 키가 안전하게 localStorage에 저장되었습니다.' : 'API 키가 비워졌습니다.', true);
+    });
+
+    // 연결 테스트
+    $('btn-test-api').addEventListener('click', async () => {
+      const apiKey = $('opt-api-key').value.trim();
+      const model = $('opt-model').value.trim() || APP_CONSTANTS.DEFAULT_MODEL;
+      storage.update({ apiKey, model });
+      this.state = storage.getState();
+      this._setApiHelperMsg('연결 테스트 중...', null);
+      const res = await this.ai.testConnection(apiKey, model);
+      this._setApiHelperMsg(res.message, res.ok);
+    });
+
+    // 쿨다운 초기화
+    $('btn-reset-cooldown').addEventListener('click', () => {
+      this.ai.resetCooldown(this.state.apiKey);
+      this._setApiHelperMsg('휴식 쿨다운이 초기화되었습니다.', true);
+    });
+
+    // 캐릭터 변경
+    charSelect.addEventListener('change', () => {
+      storage.update({ activeCharacterId: charSelect.value });
+      this.ai.clearHistory();
+      this._applySavedState();
+      this._populateVoiceSelect();
+      this.showToast(`캐릭터를 '${this.activeChar.name}'(으)로 전환했어요.`);
+    });
+
+    // 성격 프리셋 변경
+    persSelect.addEventListener('change', () => {
+      this.charState = storage.updateCharacterState({ personality: persSelect.value });
+      this.showToast(`성격이 '${PERSONALITY_PRESETS[persSelect.value]?.label}' 모드로 변경되었어요.`);
+    });
+
+    // TTS / 핸즈프리 토글
+    $('opt-tts-toggle').addEventListener('change', e => {
+      storage.update({ ttsEnabled: e.target.checked });
+      this.voice.setTtsEnabled(e.target.checked);
+    });
+
+    $('opt-handsfree-toggle').addEventListener('change', e => {
+      storage.update({ handsFree: e.target.checked });
+      this.voice.setHandsFree(e.target.checked);
+    });
+
+    // 목소리 · 피치 · 속도 · 볼륨 (캐릭터별 저장)
+    $('opt-voice-select').addEventListener('change', e => {
+      this.charState = storage.updateCharacterState({ voice: { voiceName: e.target.value } });
+    });
+
+    $('opt-pitch').addEventListener('input', e => {
+      const val = parseFloat(e.target.value);
+      $('val-pitch').textContent = val.toFixed(2);
+      this.charState = storage.updateCharacterState({ voice: { pitch: val } });
+    });
+
+    $('opt-rate').addEventListener('input', e => {
+      const val = parseFloat(e.target.value);
+      $('val-rate').textContent = val.toFixed(2);
+      this.charState = storage.updateCharacterState({ voice: { rate: val } });
+    });
+
+    $('opt-volume').addEventListener('input', e => {
+      const val = parseFloat(e.target.value);
+      $('val-volume').textContent = val.toFixed(2);
+      this.charState = storage.updateCharacterState({ voice: { volume: val } });
+    });
+
+    $('btn-voice-test').addEventListener('click', () => {
+      this.voice.unlockAudio();
+      const sample = `안녕, 나는 ${this.activeChar.name}야! 지금 목소리 어때? 마음에 들어?`;
+      this.showSubtitle(sample);
+      this.voice.speak(sample, { ...this.charState.voice, lang: this.activeChar.voice.lang }, this.activeChar.voice.preferredNames);
+    });
+
+    // 블룸 · AR · 무드 · BGM
+    $('opt-bloom-toggle').addEventListener('change', e => {
+      storage.update({ bloomEnabled: e.target.checked });
+      this.scene3d.setBloom(e.target.checked);
+    });
+
+    $('opt-ar-toggle').addEventListener('change', async e => {
+      await this.toggleAR(e.target.checked);
+    });
+
+    $('opt-mood-select').addEventListener('change', e => {
+      this.setMood(e.target.value);
+    });
+
+    $('opt-bgm-volume').addEventListener('input', e => {
+      const v = parseFloat(e.target.value);
+      $('val-bgm').textContent = `${Math.round(v * 100)}%`;
+      storage.update({ bgmVolume: v });
+      this.voice.setBgmVolume(v);
+    });
+
+    // 데이터 초기화
+    $('btn-reset-all').addEventListener('click', () => {
+      const ok = window.confirm('API 키, 호감도, 메모, 할 일, 음성 설정을 모두 초기화할까요?');
+      if (!ok) return;
+      this.pomodoro.stop(true);
+      this.miniGame.stopGame();
+      this.ai.clearHistory();
+      this.ai.resetCooldown('');
+      storage.resetAll();
+      this._applySavedState();
+      this._populateVoiceSelect();
+      this.showToast('모든 데이터가 초기화되었습니다.');
+    });
+  }
+
+  _populateVoiceSelect() {
+    const sel = $('opt-voice-select');
+    if (!sel) return;
+    const voices = this.voice.getAvailableVoices();
+    const savedName = this.charState?.voice?.voiceName || '';
+
+    sel.innerHTML = '';
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.textContent = '자동 추천 (캐릭터 기본 여성 음성)';
+    sel.appendChild(autoOpt);
+
+    voices.forEach(v => {
+      const opt = document.createElement('option');
+      opt.value = v.name;
+      opt.textContent = `${v.name} (${v.lang})`;
+      sel.appendChild(opt);
+    });
+    sel.value = savedName;
+  }
+
+  _syncOptionsForm() {
+    this.state = storage.getState();
+    this.charState = storage.getCharacterState(this.activeChar.id);
+
+    $('opt-api-key').value = this.state.apiKey || '';
+    $('opt-model').value = this.state.model || APP_CONSTANTS.DEFAULT_MODEL;
+    $('opt-character').value = this.activeChar.id;
+    $('opt-personality').value = this.charState.personality || 'innocent';
+    $('opt-tts-toggle').checked = Boolean(this.state.ttsEnabled);
+    $('opt-handsfree-toggle').checked = Boolean(this.state.handsFree);
+    $('opt-bloom-toggle').checked = Boolean(this.state.bloomEnabled);
+    $('opt-ar-toggle').checked = Boolean(this.scene3d.arEnabled);
+    $('opt-mood-select').value = this.state.mood || 'day';
+
+    const v = this.charState.voice;
+    $('opt-pitch').value = v.pitch;
+    $('val-pitch').textContent = Number(v.pitch).toFixed(2);
+    $('opt-rate').value = v.rate;
+    $('val-rate').textContent = Number(v.rate).toFixed(2);
+    $('opt-volume').value = v.volume;
+    $('val-volume').textContent = Number(v.volume).toFixed(2);
+
+    $('opt-bgm-volume').value = this.state.bgmVolume || 0;
+    $('val-bgm').textContent = `${Math.round((this.state.bgmVolume || 0) * 100)}%`;
+  }
+
+  _setApiHelperMsg(text, ok) {
+    const el = $('api-test-msg');
+    el.textContent = text;
+    el.className = 'helper-msg' + (ok === true ? ' ok' : ok === false ? ' err' : '');
+  }
+
+  // ================= UI 렌더링 =================
+  _renderAiStatus({ state, label }) {
+    const dot = $('ai-status-dot');
+    dot.className = 'status-dot ' + state;
+    $('ai-status-text').textContent = label;
+  }
+
+  _renderAffection() {
+    const info = getAffectionLevelInfo(this.charState.affection);
+    $('affection-text').textContent = `Lv.${info.level} ${this.activeChar.name}`;
+  }
+
+  _renderDressroom() {
+    const outfitWrap = $('dressroom-outfits');
+    outfitWrap.innerHTML = '';
+    OUTFIT_LIST.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'outfit-card' + (this.charState.outfit === item.id ? ' active' : '');
+      btn.innerHTML = `<div class="outfit-card-name">${item.label}</div><div class="outfit-card-desc">${item.desc}</div>`;
+      btn.addEventListener('click', () => {
+        this.charState = storage.updateCharacterState({ outfit: item.id });
+        this.character.setOutfit(item.id);
+        this._renderDressroom();
+      });
+      outfitWrap.appendChild(btn);
+    });
+
+    const tintWrap = $('dressroom-tints');
+    tintWrap.innerHTML = '';
+    OUTFIT_TINTS.forEach(t => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tint-chip' + (this.charState.tint === t.id ? ' active' : '');
+      btn.innerHTML = `<span class="tint-swatch" style="background:${t.swatch}"></span><span>${t.label}</span>`;
+      btn.addEventListener('click', () => {
+        this.charState = storage.updateCharacterState({ tint: t.id });
+        this.character.setOutfitTint(t.id);
+        this._renderDressroom();
+        if (this.charState.outfit === 'mannequin' && t.id !== 'default') {
+          this.showToast('사복·드레스·스포츠·비키니 의상을 선택하면 틴트가 적용됩니다.');
+        }
+      });
+      tintWrap.appendChild(btn);
+    });
+  }
+
+  _renderMemoryLists() {
+    const data = memory.getAll();
+
+    // 할 일
+    const todoUl = $('todo-list');
+    todoUl.innerHTML = '';
+    if (data.todos.length === 0) {
+      todoUl.innerHTML = '<li class="empty-hint">등록된 할 일이 없습니다.</li>';
+    } else {
+      data.todos.forEach(item => {
+        const li = document.createElement('li');
+        li.className = 'item-row' + (item.done ? ' done' : '');
+        const label = document.createElement('label');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = Boolean(item.done);
+        cb.addEventListener('change', () => {
+          memory.toggleTodo(item.id);
+          this._renderMemoryLists();
+        });
+        const span = document.createElement('span');
+        span.textContent = item.text;
+        label.append(cb, span);
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'item-del-btn';
+        del.textContent = '삭제';
+        del.addEventListener('click', () => {
+          memory.deleteTodo(item.id);
+          this._renderMemoryLists();
+        });
+
+        li.append(label, del);
+        todoUl.appendChild(li);
+      });
+    }
+
+    // 메모
+    const memoUl = $('memo-list');
+    memoUl.innerHTML = '';
+    if (data.memos.length === 0) {
+      memoUl.innerHTML = '<li class="empty-hint">저장된 메모가 없습니다.</li>';
+    } else {
+      data.memos.forEach(item => {
+        const li = document.createElement('li');
+        li.className = 'item-row';
+        const span = document.createElement('span');
+        span.textContent = item.text;
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'item-del-btn';
+        del.textContent = '삭제';
+        del.addEventListener('click', () => {
+          memory.deleteMemo(item.id);
+          this._renderMemoryLists();
+        });
+
+        li.append(span, del);
+        memoUl.appendChild(li);
+      });
+    }
+  }
+
+  _renderGameBanner() {
+    const active = this.miniGame.getActiveGame();
+    const banner = $('game-status-banner');
+    const stopBtn = $('btn-game-stop');
+    if (active === 'wordchain') {
+      banner.textContent = `🔤 끝말잇기 진행 중! 현재 제시어: '${this.miniGame.lastWord}'`;
+      stopBtn.classList.remove('hidden');
+    } else if (active === 'twentyq') {
+      banner.textContent = `❓ 스무고개 진행 중! (${this.miniGame.tqCount}/20) 질문하거나 '힌트'를 입력해 보세요.`;
+      stopBtn.classList.remove('hidden');
+    } else {
+      banner.textContent = '진행 중인 게임 없음 — 오프라인/429에서도 완벽 작동!';
+      stopBtn.classList.add('hidden');
+    }
+  }
+
+  _buildMoodControls() {
+    const grid = $('quick-mood-grid');
+    const sel = $('opt-mood-select');
+    if (grid) grid.innerHTML = '';
+    if (sel) sel.innerHTML = '';
+
+    MOOD_ORDER.forEach(id => {
+      const m = MOOD_PRESETS[id];
+      if (!m) return;
+      if (grid) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'hud-btn';
+        btn.dataset.mood = id;
+        btn.textContent = m.label;
+        grid.appendChild(btn);
+      }
+      if (sel) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = m.label;
+        sel.appendChild(opt);
+      }
+    });
+  }
+
+  _syncMoodButtons() {
+    const mood = this.state.mood || 'day';
+    document.querySelectorAll('#quick-mood-grid button').forEach(b => {
+      b.classList.toggle('active', b.dataset.mood === mood);
+    });
+    if ($('opt-mood-select')) $('opt-mood-select').value = mood;
+  }
+
+  /**
+   * 음성 명령으로 전달된 UI/환경 제어 액션 실행
+   */
+  _handleVoiceUIAction(cmd) {
+    if (!cmd || !cmd.action) return;
+    switch (cmd.action) {
+      case 'open_modal':
+        if (cmd.modal === 'dressroom') {
+          this._renderDressroom();
+          $('modal-dressroom').classList.remove('hidden');
+        } else if (cmd.modal === 'options') {
+          this._syncOptionsForm();
+          this._populateVoiceSelect();
+          $('modal-options').classList.remove('hidden');
+        }
+        break;
+      case 'close_modal':
+        if (cmd.modal === 'dressroom') $('modal-dressroom').classList.add('hidden');
+        else if (cmd.modal === 'options') $('modal-options').classList.add('hidden');
+        break;
+      case 'open_assistant': {
+        this._renderMemoryLists();
+        this._renderGameBanner();
+        $('modal-assistant').classList.remove('hidden');
+        const tabId = cmd.tab || 'tab-todo';
+        document.querySelectorAll('#assistant-tabs .tab-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.tab === tabId);
+        });
+        document.querySelectorAll('#modal-assistant .tab-pane').forEach(p => {
+          p.classList.toggle('hidden', p.id !== tabId);
+        });
+        break;
+      }
+      case 'open_mood_popover':
+        $('mood-popover').classList.remove('hidden');
+        break;
+      case 'open_pose_drawer':
+        $('pose-drawer').classList.remove('hidden');
+        $('dock-pose').classList.add('active');
+        this.openKeyboardInput(false);
+        break;
+      case 'close_all':
+        $('modal-dressroom').classList.add('hidden');
+        $('modal-assistant').classList.add('hidden');
+        $('modal-options').classList.add('hidden');
+        $('briefing-card').classList.add('hidden');
+        $('mood-popover').classList.add('hidden');
+        $('pose-drawer').classList.add('hidden');
+        $('dock-pose').classList.remove('active');
+        break;
+      case 'set_outfit':
+        this.charState = storage.updateCharacterState({ outfit: cmd.outfit });
+        this.character.setOutfit(cmd.outfit);
+        this._renderDressroom();
+        break;
+      case 'set_tint':
+        this.charState = storage.updateCharacterState({ tint: cmd.tint });
+        this.character.setOutfitTint(cmd.tint);
+        this._renderDressroom();
+        break;
+      case 'set_mood':
+        this.setMood(cmd.mood);
+        break;
+      case 'set_ar':
+        this.toggleAR(Boolean(cmd.enabled));
+        break;
+      case 'set_camera':
+        document.querySelectorAll('.cam-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.cam === cmd.cam);
+        });
+        this.scene3d.applyCameraPreset(cmd.cam, this.character);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // ================= 핵심 액션 =================
+  setMood(moodId) {
+    if (!MOOD_PRESETS[moodId]) return;
+    storage.update({ mood: moodId });
+    this.state = storage.getState();
+    this.scene3d.setMood(moodId);
+    this._syncMoodButtons();
+    this.showToast(`무드 조명: ${MOOD_PRESETS[moodId].label}`);
+  }
+
+  async toggleAR(enable) {
+    const res = await this.scene3d.setARMode(enable, $('ar-video'));
+    const active = Boolean(res.ok && res.enabled);
+    $('btn-quick-ar').classList.toggle('toggle-on', active);
+    $('btn-quick-ar').textContent = active ? 'AR 카메라 배경 ON' : 'AR 카메라 배경 OFF';
+    $('opt-ar-toggle').checked = active;
+    if (!res.ok && res.error) {
+      this.showToast(res.error);
+    } else if (active) {
+      this.showToast('AR 카메라 배경이 켜졌습니다.');
+    }
+  }
+
+  setPoseAndSync(poseId, updateCam = true) {
+    this.character.setPose(poseId);
+    document.querySelectorAll('#pose-bar button[data-pose]').forEach(b => {
+      b.classList.toggle('active', b.dataset.pose === this.character.currentPose);
+    });
+    if (updateCam) {
+      setTimeout(() => {
+        this.scene3d.applyCameraPreset(this.scene3d.currentCamMode, this.character);
+      }, 160);
+    }
+  }
+
+  setExprAndSync(exprId) {
+    this.character.setExpression(exprId);
+    document.querySelectorAll('#expr-bar button[data-expr]').forEach(b => {
+      b.classList.toggle('active', b.dataset.expr === this.character.currentExpr);
+    });
+  }
+
+  addAffection(delta) {
+    const prevInfo = getAffectionLevelInfo(this.charState.affection);
+    const nextPts = storage.addAffection(delta, this.activeChar.id);
+    this.charState = storage.getCharacterState(this.activeChar.id);
+    const nextInfo = getAffectionLevelInfo(nextPts);
+    this._renderAffection();
+
+    if (nextInfo.level > prevInfo.level) {
+      const msg = EVENT_DIALOGUES.levelUp(nextInfo.level, nextInfo.title);
+      this.showToast(`💖 호감도 레벨 업! Lv.${nextInfo.level} ${nextInfo.title}`);
+      setTimeout(() => this.performResponse(msg, 'dance', 'happy'), 1200);
+    }
+  }
+
+  openKeyboardInput(open) {
+    const form = $('chat-input-form');
+    form.classList.toggle('hidden', !open);
+    $('btn-keyboard').classList.toggle('active', open);
+    if (open) {
+      // 하단 UI 겹침 방지: 키보드 입력창 열면 포즈 패널 닫기
+      $('pose-drawer').classList.add('hidden');
+      $('dock-pose').classList.remove('active');
+      setTimeout(() => $('chat-input').focus(), 60);
+    }
+  }
+
+  showSubtitle(text) {
+    const bubble = $('subtitle-bubble');
+    $('subtitle-speaker').textContent = this.activeChar.name;
+    $('subtitle-text').textContent = text;
+    bubble.classList.remove('hidden', 'fading');
+
+    clearTimeout(this.subtitleTimer);
+    this.subtitleTimer = setTimeout(() => {
+      bubble.classList.add('fading');
+      setTimeout(() => {
+        if (bubble.classList.contains('fading')) {
+          bubble.classList.add('hidden');
+        }
+      }, 360);
+    }, APP_CONSTANTS.SUBTITLE_FADE_MS);
+  }
+
+  speakAndShow(text) {
+    // 실제 TTS 발화 시 수동 립싱크 테스트 모드는 자동 해제하여 종료 시 입술이 정확히 닫히도록 동기화
+    if (this.manualLipsyncTest) {
+      this.manualLipsyncTest = false;
+      const testBtn = $('btn-lipsync-test');
+      if (testBtn) {
+        testBtn.classList.remove('toggle-on');
+        testBtn.textContent = '립싱크 테스트';
+      }
+    }
+    this.showSubtitle(text);
+    this.voice.speak(
+      text,
+      { ...this.charState.voice, lang: this.activeChar.voice.lang },
+      this.activeChar.voice.preferredNames
+    );
+  }
+
+  performResponse(text, pose = 'idle', expr = 'smile', motion = null) {
+    this._cancelAutoReturn();
+    this.manualPoseLocked = false;
+
+    const prevLow = this.character.isLowPose();
+    const resolvedMotion = motion
+      ? (motion.type === 'library' ? motion.spec : motion)
+      : null;
+
+    if (resolvedMotion && typeof resolvedMotion.compute === 'function') {
+      this.character.setCustomMotion(resolvedMotion);
+      document.querySelectorAll('#pose-bar button[data-pose]').forEach(b => b.classList.remove('active'));
+      if (expr) this.setExprAndSync(expr);
+      this.speakAndShow(text);
+
+      // 바닥 자세 전환 시 카메라 자동 조정
+      if (Boolean(resolvedMotion.isLow) !== prevLow) {
+        setTimeout(() => this.scene3d.applyCameraPreset(this.scene3d.currentCamMode, this.character), 200);
+      }
+
+      const durMs = Math.max(4500, Math.round((resolvedMotion.defaultDuration || 6.0) * 1000));
+      this.pendingReturnToIdle = true;
+      this.minReturnAt = Date.now() + durMs;
+      this._scheduleReturnToIdle(durMs);
+      return;
+    }
+
+    this.character.clearCustomMotion();
+    if (pose) this.setPoseAndSync(pose, prevLow);
+    if (expr) this.setExprAndSync(expr);
+    this.speakAndShow(text);
+
+    // 앉기/눕기 같은 지속 포즈가 아닌 제스처성 반응은 대화 후 자연스럽게 대기 자세로 복귀
+    const stayPoses = new Set(['sit_chair', 'sit_floor', 'lie_back', 'lie_side']);
+    if (!stayPoses.has(this.character.currentPose)) {
+      this.pendingReturnToIdle = true;
+      this._scheduleReturnToIdle(4000);
+    }
+  }
+
+  showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => el.classList.add('hidden'), 2800);
+  }
+
+  /**
+   * 모닝/스케줄 브리핑 실행
+   */
+  async runBriefing() {
+    this.showToast('브리핑 정보를 가져오고 있어요...');
+    const briefing = await generateBriefing();
+    this._renderBriefingCard(briefing);
+    this.performResponse(briefing.speech, 'bow', 'smile');
+  }
+
+  _renderBriefingCard(briefing) {
+    $('briefing-datetime').textContent = `${briefing.dateStr} · ${briefing.timeStr}`;
+    $('briefing-weather').textContent = briefing.weather.ok
+      ? `🌤️ ${briefing.weather.city}: ${briefing.weather.temp}°C (${briefing.weather.condition}, 습도 ${briefing.weather.humidity}%)`
+      : `🌤️ ${briefing.weather.condition}`;
+
+    const ul = $('briefing-todo-list');
+    ul.innerHTML = '';
+    if (briefing.pendingTodos.length === 0) {
+      ul.innerHTML = '<li>남은 할 일이 없습니다. 여유로운 하루 보내세요!</li>';
+    } else {
+      briefing.pendingTodos.slice(0, 5).forEach(t => {
+        const li = document.createElement('li');
+        li.textContent = `• ${t.text}`;
+        ul.appendChild(li);
+      });
+    }
+    $('briefing-card').classList.remove('hidden');
+  }
+
+  /**
+   * 사용자 음성/텍스트 입력 통합 파이프라인
+   */
+  async handleUserInput(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text || this.aiBusy) return;
+
+    this.voice.unlockAudio();
+
+    // 1) 음성 통합 명령 라우팅 (드레스룸 · 브리핑 · 비서 · 실사 무드 10종 · AR · 카메라 · 자유 모션)
+    const toolResult = await routeAssistantCommand(text, {
+      miniGame: this.miniGame,
+      pomodoro: this.pomodoro,
+      currentMood: this.state.mood || 'day',
+      onBriefingReady: briefing => this._renderBriefingCard(briefing),
+      onMemoryChanged: () => this._renderMemoryLists(),
+      onUIAction: cmd => this._handleVoiceUIAction(cmd)
+    });
+
+    if (toolResult && toolResult.handled) {
+      this._renderGameBanner();
+      this.addAffection(1);
+      this.performResponse(toolResult.text, toolResult.pose, toolResult.expr, toolResult.motion || null);
+      return;
+    }
+
+    // 2) Gemini 무료 REST API 호출 (실패/429/키 미입력 시 즉시 로컬 폴백)
+    this.state = storage.getState();
+    this.aiBusy = true;
+    this.showSubtitle('생각 중이야...');
+
+    try {
+      const result = await this.ai.sendMessage({
+        userText: text,
+        apiKey: this.state.apiKey,
+        model: this.state.model,
+        character: this.activeChar,
+        personality: this.charState.personality,
+        memoryContext: memory.buildPromptContext()
+      });
+
+      this.addAffection(result.isFallback ? 0 : 1);
+      this.performResponse(result.text, result.pose, result.expr, result.motion || null);
+    } finally {
+      this.aiBusy = false;
+    }
+  }
+
+  /**
+   * 이미지 비전 인식 처리
+   */
+  async handleVisionFile(file) {
+    if (!file || this.aiBusy) return;
+    this.voice.unlockAudio();
+
+    // 이미지 크기 리사이즈(최대 1024px) 후 base64 인코딩하여 모바일 전송 최적화
+    const { base64, mimeType } = await this._compressImageToBase64(file);
+    if (!base64) {
+      this.showToast('이미지를 읽지 못했습니다.');
+      return;
+    }
+
+    this.aiBusy = true;
+    this.showSubtitle('사진을 살펴보고 있어...');
+
+    try {
+      const result = await this.ai.sendMessage({
+        userText: '이 사진을 보고 뭐가 보이는지 다정하고 자연스럽게 1~2문장으로 설명해 줘.',
+        imageBase64: base64,
+        imageMimeType: mimeType,
+        apiKey: this.state.apiKey,
+        model: this.state.model,
+        character: this.activeChar,
+        personality: this.charState.personality,
+        memoryContext: memory.buildPromptContext()
+      });
+
+      if (result.isFallback && result.reason === 'no_key') {
+        this.performResponse(
+          '사진을 자세히 보려면 우측 위 옵션에서 무료 Gemini API 키를 먼저 넣어줘야 해!',
+          'wave',
+          'smile'
+        );
+      } else {
+        this.addAffection(result.isFallback ? 0 : 2);
+        this.performResponse(result.text, result.pose, result.expr);
+      }
+    } finally {
+      this.aiBusy = false;
+    }
+  }
+
+  _compressImageToBase64(file) {
+    return new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onerror = () => resolve({ base64: null, mimeType: 'image/jpeg' });
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => resolve({ base64: null, mimeType: 'image/jpeg' });
+        img.onload = () => {
+          const maxDim = 1024;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          resolve({
+            base64: dataUrl.split(',')[1] || null,
+            mimeType: 'image/jpeg'
+          });
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  window.seheeApp = new SeheeApp();
+});

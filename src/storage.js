@@ -1,0 +1,179 @@
+/**
+ * localStorage 영구 저장 관리 모듈
+ * - API 키, 모델명, 활성 캐릭터, 캐릭터별 의상/틴트/호감도/성격/음성설정
+ * - 그래픽(블룸), 무드 조명, TTS ON/OFF, 핸즈프리, BGM 볼륨, 장기 기억
+ */
+
+import { APP_CONSTANTS } from './config.js';
+import { getCharacterById } from './characters.js';
+
+const STORAGE_KEY = 'sehee3d_state_v1';
+
+function createDefaultCharacterState(charId) {
+  const char = getCharacterById(charId);
+  return {
+    outfit: char.defaultOutfit || 'mannequin',
+    tint: char.defaultTint || 'default',
+    personality: char.defaultPersonality || 'innocent',
+    affection: 0,
+    voice: {
+      voiceName: '', // 비어 있으면 캐릭터 preferredNames 자동 매칭
+      pitch: char.voice.pitch,
+      rate: char.voice.rate,
+      volume: char.voice.volume
+    }
+  };
+}
+
+function createDefaultState() {
+  const defaultCharId = APP_CONSTANTS.DEFAULT_CHARACTER_ID;
+  return {
+    apiKey: APP_CONSTANTS.DEFAULT_API_KEY || '',
+    model: APP_CONSTANTS.DEFAULT_MODEL,
+    activeCharacterId: defaultCharId,
+    ttsEnabled: true,
+    handsFree: false,
+    bloomEnabled: false,
+    mood: 'day',
+    bgmVolume: 0,
+    characters: {
+      [defaultCharId]: createDefaultCharacterState(defaultCharId)
+    },
+    memory: {
+      memos: [],
+      todos: [],
+      preferences: []
+    }
+  };
+}
+
+function safeParse(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+class StorageManager {
+  constructor() {
+    this.state = this._load();
+  }
+
+  _load() {
+    const fallback = createDefaultState();
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = safeParse(raw);
+      if (!parsed || typeof parsed !== 'object') return fallback;
+
+      const merged = {
+        ...fallback,
+        ...parsed,
+        characters: {
+          ...fallback.characters,
+          ...(parsed.characters || {})
+        },
+        memory: {
+          memos: Array.isArray(parsed.memory?.memos) ? parsed.memory.memos : [],
+          todos: Array.isArray(parsed.memory?.todos) ? parsed.memory.todos : [],
+          preferences: Array.isArray(parsed.memory?.preferences) ? parsed.memory.preferences : []
+        }
+      };
+
+      // 기존 저장소에 API 키가 비어 있으면 기본 키·모델 자동 반영
+      if (!merged.apiKey && APP_CONSTANTS.DEFAULT_API_KEY) {
+        merged.apiKey = APP_CONSTANTS.DEFAULT_API_KEY;
+        merged.model = APP_CONSTANTS.DEFAULT_MODEL;
+      }
+
+      // 활성 캐릭터 슬롯 무결성 보정
+      const cid = merged.activeCharacterId || APP_CONSTANTS.DEFAULT_CHARACTER_ID;
+      merged.activeCharacterId = cid;
+      if (!merged.characters[cid]) {
+        merged.characters[cid] = createDefaultCharacterState(cid);
+      } else {
+        const def = createDefaultCharacterState(cid);
+        merged.characters[cid] = {
+          ...def,
+          ...merged.characters[cid],
+          voice: { ...def.voice, ...(merged.characters[cid].voice || {}) }
+        };
+      }
+      return merged;
+    } catch {
+      return fallback;
+    }
+  }
+
+  _save() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+    } catch {
+      // 프라이빗 브라우징/할당량 초과 시 조용히 무시
+    }
+  }
+
+  getState() {
+    return this.state;
+  }
+
+  update(patch) {
+    Object.assign(this.state, patch);
+    this._save();
+    return this.state;
+  }
+
+  getCharacterState(charId = this.state.activeCharacterId) {
+    if (!this.state.characters[charId]) {
+      this.state.characters[charId] = createDefaultCharacterState(charId);
+      this._save();
+    }
+    return this.state.characters[charId];
+  }
+
+  updateCharacterState(patch, charId = this.state.activeCharacterId) {
+    const cur = this.getCharacterState(charId);
+    this.state.characters[charId] = {
+      ...cur,
+      ...patch,
+      voice: patch.voice ? { ...cur.voice, ...patch.voice } : cur.voice
+    };
+    this._save();
+    return this.state.characters[charId];
+  }
+
+  addAffection(delta, charId = this.state.activeCharacterId) {
+    const cur = this.getCharacterState(charId);
+    const nextPoints = Math.max(0, (cur.affection || 0) + delta);
+    this.updateCharacterState({ affection: nextPoints }, charId);
+    return nextPoints;
+  }
+
+  getMemory() {
+    return this.state.memory;
+  }
+
+  saveMemory(memoryObj) {
+    this.state.memory = {
+      memos: Array.isArray(memoryObj.memos) ? memoryObj.memos : [],
+      todos: Array.isArray(memoryObj.todos) ? memoryObj.todos : [],
+      preferences: Array.isArray(memoryObj.preferences) ? memoryObj.preferences : []
+    };
+    this._save();
+  }
+
+  resetAll() {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // 무시
+    }
+    this.state = createDefaultState();
+    this._save();
+    return this.state;
+  }
+}
+
+export const storage = new StorageManager();

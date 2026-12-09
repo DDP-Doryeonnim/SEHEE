@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e0f13" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="SEHEE-3D" />
+  <title>SEHEE-3D · AI 컴패니언 &amp; 비서</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- AR 후면 카메라 배경 레이어 -->
+  <video id="ar-video" autoplay playsinline muted></video>
+
+  <!-- 풀스크린 3D 캔버스 -->
+  <div id="canvas-container"></div>
+
+  <!-- UI 숨김 해제 전용 플로팅 복귀 버튼 -->
+  <button id="btn-ui-restore" class="glass-btn ui-restore-btn hidden" aria-label="UI 보이기">UI 보이기</button>
+
+  <!-- 전체 HUD 레이어 -->
+  <div id="hud-layer">
+    <!-- 상단 좌측: AI 상태 + 호감도 + 포모도로 HUD -->
+    <div class="top-left-hud">
+      <div class="status-pill" id="ai-status-badge" title="AI 연결 상태">
+        <span class="status-dot" id="ai-status-dot"></span>
+        <span id="ai-status-text">키 미설정</span>
+      </div>
+      <button class="status-pill affection-pill" id="affection-badge" type="button" title="호감도 정보">
+        <span class="heart-icon">♥</span>
+        <span id="affection-text">Lv.1 세희</span>
+      </button>
+      <div class="status-pill pomo-pill hidden" id="pomo-hud">
+        <span>⏱</span>
+        <span id="pomo-hud-time">25:00</span>
+        <button id="pomo-hud-pause" class="mini-pill-btn" type="button" title="일시정지/재개">⏸</button>
+        <button id="pomo-hud-stop" class="mini-pill-btn" type="button" title="중지">✕</button>
+      </div>
+    </div>
+
+    <!-- 상단 우측: 카메라 · 브리핑 · 무드/AR · 옵션 · UI 숨김 -->
+    <div class="top-right-hud">
+      <div class="hud-group">
+        <button data-cam="full" class="hud-btn cam-btn active" type="button">전신</button>
+        <button data-cam="upper" class="hud-btn cam-btn" type="button">상반신</button>
+        <button data-cam="face" class="hud-btn cam-btn" type="button">얼굴</button>
+      </div>
+      <div class="hud-group">
+        <button id="btn-briefing" class="hud-btn" type="button">브리핑</button>
+        <button id="btn-mood-ar" class="hud-btn" type="button">무드/AR</button>
+        <button id="btn-options" class="hud-btn" type="button">옵션</button>
+        <button id="btn-ui-hide" class="hud-btn" type="button">UI 숨김</button>
+      </div>
+    </div>
+
+    <!-- 무드/AR 퀵 팝오버 (실사 모드 10종) -->
+    <div id="mood-popover" class="glass-popover hidden" role="dialog" aria-label="실사 무드 조명 및 AR 설정">
+      <div class="popover-title">실사 모드 무드 (10종)</div>
+      <div class="popover-grid" id="quick-mood-grid"></div>
+      <div class="popover-divider"></div>
+      <button id="btn-quick-ar" class="hud-btn full-width" type="button">AR 카메라 배경 OFF</button>
+    </div>
+
+    <!-- 반투명 비서 브리핑 카드 -->
+    <div id="briefing-card" class="glass-card briefing-card hidden" role="region" aria-label="음성 브리핑 카드">
+      <div class="card-header">
+        <div>
+          <div class="card-title">📋 오늘의 브리핑</div>
+          <div class="card-subtitle" id="briefing-datetime">--</div>
+        </div>
+        <button id="btn-close-briefing" class="icon-close-btn" type="button" aria-label="브리핑 닫기">✕</button>
+      </div>
+      <div class="briefing-weather" id="briefing-weather">날씨 불러오는 중...</div>
+      <div class="briefing-section-label">남은 할 일</div>
+      <ul class="briefing-todo-list" id="briefing-todo-list"></ul>
+    </div>
+
+    <!-- 우측 슬림 독 -->
+    <aside class="right-dock" aria-label="주요 메뉴">
+      <button id="dock-dressroom" class="dock-btn" type="button">
+        <span class="dock-icon">👗</span>
+        <span class="dock-label">드레스룸</span>
+      </button>
+      <button id="dock-pose" class="dock-btn" type="button">
+        <span class="dock-icon">💃</span>
+        <span class="dock-label">포즈·표정</span>
+      </button>
+      <button id="dock-assistant" class="dock-btn" type="button">
+        <span class="dock-icon">✨</span>
+        <span class="dock-label">비서</span>
+      </button>
+    </aside>
+
+    <!-- 포즈·표정 컴팩트 컨트롤 바 (3D 화면 보면서 조작) -->
+    <div id="pose-drawer" class="pose-drawer hidden" role="region" aria-label="포즈 및 표정 컨트롤">
+      <div class="drawer-header">
+        <span class="drawer-title">포즈(11종) · 표정(8종) · 립싱크</span>
+        <button id="btn-close-pose" class="icon-close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="ctrl-row" id="pose-bar">
+        <span class="row-label">포즈</span>
+        <button data-pose="idle" class="hud-btn active" type="button">대기</button>
+        <button data-pose="wave" class="hud-btn" type="button">손 흔들기</button>
+        <button data-pose="dance" class="hud-btn" type="button">댄스</button>
+        <button data-pose="sit_chair" class="hud-btn" type="button">의자 앉기</button>
+        <button data-pose="sit_floor" class="hud-btn" type="button">바닥 앉기</button>
+        <button data-pose="lie_back" class="hud-btn" type="button">천장 눕기</button>
+        <button data-pose="lie_side" class="hud-btn" type="button">옆으로 눕기</button>
+        <button data-pose="stretch" class="hud-btn" type="button">기지개</button>
+        <button data-pose="model" class="hud-btn" type="button">모델 포즈</button>
+        <button data-pose="shy" class="hud-btn" type="button">수줍음</button>
+        <button data-pose="bow" class="hud-btn" type="button">인사</button>
+      </div>
+      <div class="ctrl-row" id="expr-bar">
+        <span class="row-label">표정</span>
+        <button data-expr="neutral" class="hud-btn active" type="button">기본</button>
+        <button data-expr="smile" class="hud-btn" type="button">미소</button>
+        <button data-expr="happy" class="hud-btn" type="button">활짝 웃음</button>
+        <button data-expr="shy" class="hud-btn" type="button">수줍음</button>
+        <button data-expr="surprised" class="hud-btn" type="button">놀람</button>
+        <button data-expr="wink" class="hud-btn" type="button">윙크</button>
+        <button data-expr="angry" class="hud-btn" type="button">삐짐</button>
+        <button data-expr="sleepy" class="hud-btn" type="button">졸림</button>
+        <button id="btn-lipsync-test" class="hud-btn" type="button">립싱크 테스트</button>
+      </div>
+    </div>
+
+    <!-- 하단 바: 자막 말풍선 · 마이크 파형 · 키보드 입력 · 메인 액션 바 -->
+    <div class="bottom-hud">
+      <!-- 세희 자막 말풍선 -->
+      <div id="subtitle-bubble" class="subtitle-bubble hidden" aria-live="polite">
+        <span class="subtitle-speaker" id="subtitle-speaker">세희</span>
+        <span id="subtitle-text"></span>
+      </div>
+
+      <!-- 음성 인식 파형 & 중간 텍스트 -->
+      <div id="mic-wave-bar" class="mic-wave-bar hidden">
+        <div class="wave-bars" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <span id="mic-interim-text">듣고 있어요...</span>
+      </div>
+
+      <!-- 키보드 텍스트 입력 바 -->
+      <form id="chat-input-form" class="chat-input-bar hidden" autocomplete="off">
+        <input id="chat-input" type="text" placeholder="세희에게 말 걸기... (예: 브리핑해줘, 메모해줘)" maxlength="240" />
+        <button type="submit" class="send-btn">전송</button>
+      </form>
+
+      <!-- 하단 메인 액션 바 -->
+      <div class="bottom-action-bar">
+        <button id="btn-vision" class="circle-side-btn" type="button" title="이미지 비전 인식">
+          <span>📷</span>
+          <small>비전</small>
+        </button>
+        <input id="vision-file-input" type="file" accept="image/*" class="sr-only" />
+
+        <button id="btn-mic" class="mic-main-btn" type="button" aria-label="마이크로 말하기">
+          <span class="mic-ring"></span>
+          <span class="mic-icon">🎙️</span>
+        </button>
+
+        <button id="btn-keyboard" class="circle-side-btn" type="button" title="키보드 입력 토글">
+          <span>⌨️</span>
+          <small>입력</small>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 드레스룸 모달 ===================== -->
+  <div id="modal-dressroom" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="드레스룸">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2>👗 드레스룸</h2>
+        <button class="icon-close-btn modal-close" data-close="modal-dressroom" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="section-label">의상 스타일 (5종)</div>
+        <div class="outfit-grid" id="dressroom-outfits"></div>
+
+        <div class="section-label mt-14">의상 컬러 틴트 (6색 팔레트)</div>
+        <div class="tint-grid" id="dressroom-tints"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 비서 패널 모달 ===================== -->
+  <div id="modal-assistant" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="AI 비서 패널">
+    <div class="modal-panel modal-panel-lg">
+      <div class="modal-header">
+        <h2>✨ 세희 AI 비서</h2>
+        <button class="icon-close-btn modal-close" data-close="modal-assistant" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="tab-bar" id="assistant-tabs">
+        <button class="tab-btn active" data-tab="tab-todo" type="button">할 일 · 메모</button>
+        <button class="tab-btn" data-tab="tab-pomo" type="button">집중 타이머</button>
+        <button class="tab-btn" data-tab="tab-game" type="button">미니게임</button>
+      </div>
+      <div class="modal-body">
+        <!-- 탭 1: 할 일 & 메모 (장기 기억) -->
+        <div id="tab-todo" class="tab-pane">
+          <div class="section-label">할 일 (To-Do)</div>
+          <form id="todo-add-form" class="inline-form">
+            <input id="todo-input" type="text" placeholder="할 일을 입력하세요..." maxlength="100" />
+            <button type="submit" class="primary-btn">추가</button>
+          </form>
+          <ul id="todo-list" class="item-list"></ul>
+
+          <div class="section-label mt-16">장기 기억 메모 (AI 대화 자동 반영)</div>
+          <form id="memo-add-form" class="inline-form">
+            <input id="memo-input" type="text" placeholder="세희가 기억할 메모를 입력하세요..." maxlength="140" />
+            <button type="submit" class="primary-btn">저장</button>
+          </form>
+          <ul id="memo-list" class="item-list"></ul>
+        </div>
+
+        <!-- 탭 2: 포모도로 집중 타이머 -->
+        <div id="tab-pomo" class="tab-pane hidden">
+          <div class="pomo-display-box">
+            <div class="pomo-big-time" id="pomo-modal-time">25:00</div>
+            <div class="pomo-desc" id="pomo-modal-status">집중 시간을 선택하면 세희가 옆에서 함께 집중해 줘요. (완료 시 호감도 +5)</div>
+          </div>
+          <div class="pomo-preset-grid">
+            <button class="hud-btn pomo-start-btn" data-min="25" type="button">25분 (표준)</button>
+            <button class="hud-btn pomo-start-btn" data-min="15" type="button">15분 (단기)</button>
+            <button class="hud-btn pomo-start-btn" data-min="5" type="button">5분 (휴식)</button>
+            <button class="hud-btn pomo-start-btn" data-min="1" type="button">1분 (테스트)</button>
+          </div>
+          <div class="pomo-ctrl-row mt-12">
+            <button id="btn-pomo-pause" class="hud-btn full-width" type="button">일시정지 / 재개</button>
+            <button id="btn-pomo-stop" class="danger-btn full-width" type="button">타이머 중지</button>
+          </div>
+        </div>
+
+        <!-- 탭 3: 음성 미니게임 3종 -->
+        <div id="tab-game" class="tab-pane hidden">
+          <div class="game-status-banner" id="game-status-banner">진행 중인 게임 없음 — 오프라인/429에서도 완벽 작동!</div>
+          <div class="game-card-grid">
+            <button id="btn-game-fortune" class="game-card" type="button">
+              <div class="game-card-icon">🔮</div>
+              <div class="game-card-title">오늘의 운세</div>
+              <div class="game-card-desc">행운 점수와 아이템 뽑기</div>
+            </button>
+            <button id="btn-game-wordchain" class="game-card" type="button">
+              <div class="game-card-icon">🔤</div>
+              <div class="game-card-title">끝말잇기</div>
+              <div class="game-card-desc">로컬 한국어 단어 대결</div>
+            </button>
+            <button id="btn-game-twentyq" class="game-card" type="button">
+              <div class="game-card-icon">❓</div>
+              <div class="game-card-title">스무고개</div>
+              <div class="game-card-desc">질문과 힌트로 정답 맞히기</div>
+            </button>
+          </div>
+          <div id="fortune-result-box" class="fortune-box hidden"></div>
+          <button id="btn-game-stop" class="danger-btn full-width mt-12 hidden" type="button">진행 중인 게임 종료</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 옵션 모달 ===================== -->
+  <div id="modal-options" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="옵션 설정">
+    <div class="modal-panel modal-panel-lg">
+      <div class="modal-header">
+        <h2>⚙️ 옵션 및 환경 설정</h2>
+        <button class="icon-close-btn modal-close" data-close="modal-options" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body options-scroll">
+        <!-- 1. Gemini 무료 API 설정 -->
+        <section class="opt-section">
+          <div class="section-label">Gemini 무료 API 설정 (본인 키 · localStorage 전용)</div>
+          <label class="field-label" for="opt-api-key">Google AI Studio API 키</label>
+          <div class="inline-form">
+            <input id="opt-api-key" type="password" placeholder="AIza..." autocomplete="off" />
+            <button id="btn-toggle-key-vis" class="hud-btn" type="button">보기</button>
+          </div>
+          <label class="field-label mt-10" for="opt-model">모델명</label>
+          <input id="opt-model" type="text" value="gemini-2.5-flash-lite" placeholder="gemini-2.5-flash-lite" />
+          <div class="btn-row mt-10">
+            <button id="btn-save-api" class="primary-btn" type="button">키 저장</button>
+            <button id="btn-test-api" class="hud-btn" type="button">연결 테스트</button>
+            <button id="btn-reset-cooldown" class="hud-btn" type="button">쿨다운 초기화</button>
+          </div>
+          <div id="api-test-msg" class="helper-msg"></div>
+        </section>
+
+        <!-- 2. 캐릭터 & 성격 -->
+        <section class="opt-section">
+          <div class="section-label">캐릭터 &amp; 페르소나</div>
+          <div class="two-col">
+            <div>
+              <label class="field-label" for="opt-character">활성 캐릭터</label>
+              <select id="opt-character"></select>
+            </div>
+            <div>
+              <label class="field-label" for="opt-personality">성격 프리셋</label>
+              <select id="opt-personality"></select>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 음성 설정 (캐릭터별 개별 저장) -->
+        <section class="opt-section">
+          <div class="section-label">음성 설정 (활성 캐릭터별 저장)</div>
+          <div class="toggle-row">
+            <span>TTS 음성 출력</span>
+            <input id="opt-tts-toggle" type="checkbox" checked />
+          </div>
+          <div class="toggle-row">
+            <span>핸즈프리 연속 듣기 (TTS 종료 후 자동 마이크)</span>
+            <input id="opt-handsfree-toggle" type="checkbox" />
+          </div>
+
+          <label class="field-label mt-10" for="opt-voice-select">기기 설치 목소리</label>
+          <select id="opt-voice-select"></select>
+
+          <div class="slider-row mt-10">
+            <div class="slider-head"><span>음높이 (Pitch)</span><strong id="val-pitch">1.18</strong></div>
+            <input id="opt-pitch" type="range" min="0.5" max="2.0" step="0.02" value="1.18" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>말하기 속도 (Rate)</span><strong id="val-rate">0.98</strong></div>
+            <input id="opt-rate" type="range" min="0.6" max="1.6" step="0.02" value="0.98" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>음성 볼륨 (Volume)</span><strong id="val-volume">1.00</strong></div>
+            <input id="opt-volume" type="range" min="0" max="1" step="0.05" value="1.0" />
+          </div>
+          <button id="btn-voice-test" class="hud-btn full-width mt-8" type="button">🔊 목소리 테스트</button>
+        </section>
+
+        <!-- 4. 그래픽 · 조명 · AR · BGM -->
+        <section class="opt-section">
+          <div class="section-label">그래픽 · 환경 · 오디오</div>
+          <div class="toggle-row">
+            <span>블룸(Bloom) 후처리 효과</span>
+            <input id="opt-bloom-toggle" type="checkbox" />
+          </div>
+          <div class="toggle-row">
+            <span>AR 후면 카메라 배경</span>
+            <input id="opt-ar-toggle" type="checkbox" />
+          </div>
+
+          <label class="field-label mt-10" for="opt-mood-select">실사 모드 무드 (10종)</label>
+          <select id="opt-mood-select"></select>
+
+          <div class="slider-row mt-10">
+            <div class="slider-head"><span>BGM 볼륨 (./assets/audio/bgm.mp3)</span><strong id="val-bgm">0%</strong></div>
+            <input id="opt-bgm-volume" type="range" min="0" max="1" step="0.05" value="0" />
+          </div>
+        </section>
+
+        <!-- 5. 데이터 관리 -->
+        <section class="opt-section">
+          <div class="section-label">데이터 관리</div>
+          <button id="btn-reset-all" class="danger-btn full-width" type="button">⚠️ 모든 저장 데이터 초기화</button>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

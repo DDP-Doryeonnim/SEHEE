@@ -1,0 +1,1514 @@
+/**
+ * SEHEE-3D 캐릭터 컨트롤러
+ * - sample.html의 조각형(Sculpted) 여성 3D 벡터 관절 마네킹, 풀 페이셜 리깅,
+ *   5종 외형, 11종 포즈, 8종 표정, 자동 깜빡임, 미세 시선, 실시간 립싱크 100% 보존
+ * - 의상 컬러 틴트 6색 팔레트 실시간 적용
+ * - Raycaster 부위별 터치 판별(head / face / arm / hand / waist)
+ * - 추후 assets/characters/{charId}/model.glb 및 motions/*.glb 자동 로드·교체 훅
+ *   (404 미존재 시 즉시 조각형 벡터 마네킹 구동)
+ */
+
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OUTFIT_TINTS, VALID_POSES, VALID_EXPRS } from './config.js';
+
+const damp = (cur, target, k) => cur + (target - cur) * k;
+
+function lerpRot(obj, arr, k) {
+  obj.rotation.x = damp(obj.rotation.x, arr[0], k);
+  obj.rotation.y = damp(obj.rotation.y, arr[1], k);
+  obj.rotation.z = damp(obj.rotation.z, arr[2], k);
+}
+
+/**
+ * sample.html 표정 프리셋 8종 테이블 100% 보존
+ */
+export const EXPR_TABLE = {
+  neutral:   { upL: -0.36, upR: -0.36, loL:  0.28, loR:  0.28, browY: 0.136, browZ:  0.00, mouthOpen: 0.00, smile:  0.08, width: 1.00, blush: 0.00, lookX: 0.0000, lookY:  0.0000 },
+  smile:     { upL: -0.28, upR: -0.28, loL:  0.08, loR:  0.08, browY: 0.139, browZ:  0.06, mouthOpen: 0.06, smile:  0.52, width: 1.12, blush: 0.24, lookX: 0.0000, lookY:  0.0000 },
+  happy:     { upL:  0.16, upR:  0.16, loL: -0.24, loR: -0.24, browY: 0.142, browZ:  0.12, mouthOpen: 0.62, smile:  0.82, width: 1.24, blush: 0.48, lookX: 0.0000, lookY:  0.0000 },
+  shy:       { upL: -0.14, upR: -0.14, loL:  0.14, loR:  0.14, browY: 0.139, browZ: -0.16, mouthOpen: 0.02, smile:  0.32, width: 0.88, blush: 0.72, lookX: 0.0022, lookY: -0.0012 },
+  surprised: { upL: -0.58, upR: -0.58, loL:  0.42, loR:  0.42, browY: 0.147, browZ:  0.08, mouthOpen: 0.88, smile: -0.05, width: 0.64, blush: 0.10, lookX: 0.0000, lookY:  0.0000 },
+  wink:      { upL: -0.34, upR:  0.34, loL:  0.12, loR: -0.18, browY: 0.139, browZ:  0.05, mouthOpen: 0.14, smile:  0.62, width: 1.12, blush: 0.34, lookX: 0.0000, lookY:  0.0000 },
+  angry:     { upL: -0.18, upR: -0.18, loL:  0.10, loR:  0.10, browY: 0.130, browZ:  0.28, mouthOpen: 0.04, smile: -0.46, width: 0.82, blush: 0.28, lookX: 0.0000, lookY:  0.0000 },
+  sleepy:    { upL:  0.14, upR:  0.14, loL:  0.16, loR:  0.16, browY: 0.133, browZ: -0.10, mouthOpen: 0.20, smile: -0.05, width: 0.84, blush: 0.15, lookX: 0.0000, lookY: -0.0018 }
+};
+
+export { VALID_POSES, VALID_EXPRS };
+
+const DEFAULT_OUTFIT_COLORS = {
+  casualTop: 0xefefef,
+  casualBottom: 0x456b96,
+  dress: 0x191a20,
+  sport: 0x2f3b4c,
+  bikini: 0xd93855
+};
+
+function tagPart(obj, part) {
+  obj.traverse(child => {
+    if (child.isMesh) {
+      child.userData.hitPart = part;
+    }
+  });
+  return obj;
+}
+
+export class CharacterController {
+  constructor(scene3d) {
+    this.scene3d = scene3d;
+    this.scene = scene3d.scene;
+
+    this.currentPose = 'idle';
+    this.currentExpr = 'neutral';
+    this.currentOutfit = 'mannequin';
+    this.currentTint = 'default';
+    this.isTalking = false;
+
+    // 눈 깜빡임 · 입 보간 상태
+    this.nextBlink = 2.8;
+    this.blinkClock = 0;
+    this.curOpen = 0;
+    this.curSmile = 0;
+    this.curWidth = 1;
+
+    // 머리 쓰다듬기 고개 끄덕임 타이머
+    this.headNodTimer = 0;
+
+    // 1) 대기(idle) 자율 생동감 행동 스케줄러 (12종 자연 모션)
+    this.idleAction = null;         // 현재 재생 중인 자율 행동 ID
+    this.idleActionElapsed = 0;     // 경과 시간
+    this.idleActionDuration = 0;    // 지속 시간
+    this.idleNextCooldown = 1.4;    // 첫 접속 후 1.4초 만에 바로 자연스럽게 움직여 실행 중임을 체감
+    this.lastIdleAction = null;     // 직전 행동 중복 방지
+    this.idleExprOverride = null;   // 대기 행동 중 자연 미세 표정(미소/윙크/졸림 등)
+
+    // 2) 부위별 터치 즉각 움찔(Flinch) 물리 반사 상태
+    this.flinchType = null;         // 'head' | 'face' | 'arm' | 'hand' | 'waist'
+    this.flinchTimer = 0;
+    this.flinchDuration = 0.55;
+    this.flinchSide = 1;            // 좌/우 랜덤 방향성
+
+    // 3) 자유 행동 프로시저럴 모션 상태 (내장 16종 + AI 실시간 관절 JSON)
+    this.activeMotion = null;
+    this.motionElapsed = 0;
+
+    // Raycaster 및 히트 대상
+    this.raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+
+    // 추후 .glb 외부 모델 교체 슬롯 상태
+    this.gltfLoader = new GLTFLoader();
+    this.isGlbActive = false;
+    this.glbRoot = null;
+    this.glbMixer = null;
+    this.glbActions = {};
+    this.glbMorphMeshes = [];
+    this.activeCharSpec = null;
+
+    // 컨테이너 루트
+    this.containerRoot = new THREE.Group();
+    this.scene.add(this.containerRoot);
+
+    this._initMaterials();
+    this._buildVectorRig();
+    this._buildOutfits();
+    this.setOutfit('mannequin');
+  }
+
+  _initMaterials() {
+    // 4. 재질 정의 (sample.html 원본 100% 보존)
+    this.bodyMat = new THREE.MeshStandardMaterial({ color: 0xd9c2ad, roughness: 0.52, metalness: 0.04 });
+    this.jointMat = new THREE.MeshStandardMaterial({ color: 0xc9581b, roughness: 0.30, metalness: 0.22 });
+    this.hairMat = new THREE.MeshStandardMaterial({ color: 0xe6be57, roughness: 0.44, metalness: 0.06, flatShading: true });
+    this.hairDarkMat = new THREE.MeshStandardMaterial({ color: 0xcda13f, roughness: 0.50, metalness: 0.05, flatShading: true });
+    this.browMat = new THREE.MeshStandardMaterial({ color: 0xb88c38, roughness: 0.55 });
+    this.scleraMat = new THREE.MeshStandardMaterial({ color: 0xfafafa, roughness: 0.18 });
+    this.irisMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.14, metalness: 0.1 });
+    this.pupilMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.1 });
+    this.lashMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.6 });
+    this.lipMat = new THREE.MeshStandardMaterial({ color: 0xc97872, roughness: 0.36 });
+    this.mouthInMat = new THREE.MeshStandardMaterial({ color: 0x4a1920, roughness: 0.85 });
+    this.teethMat = new THREE.MeshStandardMaterial({ color: 0xfdfdfd, roughness: 0.25 });
+
+    this.blushMat = new THREE.MeshBasicMaterial({
+      map: this._createBlushTexture(),
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false
+    });
+
+    this.outfitMats = {
+      casualTop: new THREE.MeshStandardMaterial({ color: DEFAULT_OUTFIT_COLORS.casualTop, roughness: 0.78 }),
+      casualBottom: new THREE.MeshStandardMaterial({ color: DEFAULT_OUTFIT_COLORS.casualBottom, roughness: 0.82 }),
+      dress: new THREE.MeshStandardMaterial({ color: DEFAULT_OUTFIT_COLORS.dress, roughness: 0.46, metalness: 0.08 }),
+      sport: new THREE.MeshStandardMaterial({ color: DEFAULT_OUTFIT_COLORS.sport, roughness: 0.55 }),
+      bikini: new THREE.MeshStandardMaterial({ color: DEFAULT_OUTFIT_COLORS.bikini, roughness: 0.38 })
+    };
+  }
+
+  _createBlushTexture() {
+    const s = 128;
+    const c = document.createElement('canvas');
+    c.width = s;
+    c.height = s;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+    g.addColorStop(0, 'rgba(244, 114, 130, 0.85)');
+    g.addColorStop(0.55, 'rgba(244, 114, 130, 0.32)');
+    g.addColorStop(1, 'rgba(244, 114, 130, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+    return new THREE.CanvasTexture(c);
+  }
+
+  _enableShadow(m) {
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  _createLatheLimb(profile, len, mat, sx = 1, sz = 1, segs = 22) {
+    const pts = [new THREE.Vector2(0.0001, 0)];
+    for (const [t, r] of profile) pts.push(new THREE.Vector2(r, -t * len));
+    pts.push(new THREE.Vector2(0.0001, -len));
+    const geo = new THREE.LatheGeometry(pts, segs);
+    geo.scale(sx, 1, sz);
+    geo.computeVertexNormals();
+    return this._enableShadow(new THREE.Mesh(geo, mat));
+  }
+
+  _createSculptedTorso(height, inflate = 0, mat = this.bodyMat, bustBoost = 1.0) {
+    const geo = new THREE.CylinderGeometry(1, 1, height, 36, 20, false);
+    geo.translate(0, height / 2, 0);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const t = THREE.MathUtils.clamp(y / height, 0, 1);
+      const ang = Math.atan2(x, z);
+      const rLen = Math.hypot(x, z);
+      if (rLen < 0.0001) continue;
+      const nx = x / rLen, nz = z / rLen;
+
+      let rx = 0.095 + Math.sin(t * Math.PI * 0.78) * 0.046 + (t > 0.72 ? (t - 0.72) * 0.04 : 0);
+      if (t > 0.90) rx *= THREE.MathUtils.lerp(1.0, 0.76, (t - 0.90) / 0.10);
+      if (t < 0.08) rx *= THREE.MathUtils.lerp(0.86, 1.0, t / 0.08);
+      let rz = 0.068 + Math.sin(t * Math.PI * 0.85) * 0.024;
+      if (t > 0.90) rz *= THREE.MathUtils.lerp(1.0, 0.74, (t - 0.90) / 0.10);
+
+      let bustZ = 0;
+      if (nz > 0.05 && t > 0.20 && t < 0.82) {
+        const vt = Math.sin(((t - 0.20) / 0.62) * Math.PI);
+        const sideLobe = Math.exp(-Math.pow((Math.abs(ang) - 0.44) / 0.44, 2));
+        bustZ = Math.pow(vt, 1.25) * sideLobe * 0.044 * bustBoost;
+      }
+      const backOffset = (nz < -0.2) ? Math.sin(t * Math.PI) * 0.008 * Math.abs(nz) : 0;
+      pos.setXYZ(i, nx * (rx + inflate) * rLen, y, (nz * (rz + inflate) + (bustZ + backOffset) * Math.sign(nz || 1)) * rLen);
+    }
+    geo.computeVertexNormals();
+    return this._enableShadow(new THREE.Mesh(geo, mat));
+  }
+
+  _createSculptedPelvis(height, inflate = 0, mat = this.bodyMat) {
+    const geo = new THREE.CylinderGeometry(1, 1, height, 34, 16, false);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const t = THREE.MathUtils.clamp((y + height / 2) / height, 0, 1);
+      const rLen = Math.hypot(x, z);
+      if (rLen < 0.0001) continue;
+      const nx = x / rLen, nz = z / rLen;
+
+      let rx = 0.098 + Math.sin(t * Math.PI) * 0.042;
+      if (t < 0.35) rx = THREE.MathUtils.lerp(0.048, 0.138, Math.pow(t / 0.35, 0.65));
+      let rz = 0.072 + Math.sin(t * Math.PI) * 0.026;
+      if (t < 0.30) rz = THREE.MathUtils.lerp(0.046, 0.092, t / 0.30);
+      const glute = (nz < 0 && t > 0.15 && t < 0.85)
+        ? Math.sin(((t - 0.15) / 0.70) * Math.PI) * Math.abs(nz) * 0.022
+        : 0;
+      pos.setXYZ(i, nx * (rx + inflate) * rLen, y, (nz * (rz + inflate) - glute) * rLen);
+    }
+    geo.computeVertexNormals();
+    return this._enableShadow(new THREE.Mesh(geo, mat));
+  }
+
+  _createSculptedHead() {
+    const g = new THREE.Group();
+    const faceRig = { eyes: [], upperLids: [], lowerLids: [], brows: [], irisGroups: [] };
+
+    // 두상 메쉬
+    const geo = new THREE.SphereGeometry(0.10, 30, 24);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      x *= 0.84;
+      y *= 1.12;
+      z *= 0.94;
+      if (y < 0) {
+        const chinT = THREE.MathUtils.clamp(-y / 0.112, 0, 1);
+        x *= 1 - chinT * 0.44;
+        if (z > 0) z *= 1 - chinT * 0.14;
+      }
+      // 눈가 살짝 오목하게 패임
+      if (z > 0.045) {
+        const eyeSocket =
+          Math.exp(-Math.pow((Math.abs(x) - 0.030) / 0.018, 2)) *
+          Math.exp(-Math.pow((y - 0.008) / 0.015, 2));
+        z -= eyeSocket * 0.008;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    geo.computeVertexNormals();
+    const skull = this._enableShadow(new THREE.Mesh(geo, this.bodyMat));
+    skull.position.y = 0.105;
+    skull.userData.hitPart = 'face';
+    skull.userData.isSkull = true;
+    g.add(skull);
+
+    // 1) 좌·우 귀 (외이각 + 귓볼 입체 조형)
+    [-1, 1].forEach(dir => {
+      const ear = new THREE.Group();
+      ear.position.set(dir * 0.082, 0.102, -0.006);
+      ear.rotation.set(0.05, dir * 0.42, dir * -0.14);
+
+      const outerEar = this._enableShadow(new THREE.Mesh(
+        new THREE.TorusGeometry(0.014, 0.0045, 8, 16, Math.PI * 1.45),
+        this.bodyMat
+      ));
+      outerEar.scale.set(0.75, 1.35, 0.7);
+      outerEar.rotation.z = dir === -1 ? 0.55 : -2.1;
+      ear.add(outerEar);
+
+      const earBase = this._enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.013, 12, 12), this.bodyMat));
+      earBase.scale.set(0.45, 1.32, 0.82);
+      earBase.position.set(-dir * 0.003, -0.002, -0.002);
+      ear.add(earBase);
+
+      const lobe = this._enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.0065, 10, 10), this.bodyMat));
+      lobe.position.set(dir * 0.001, -0.018, 0.001);
+      ear.add(lobe);
+      tagPart(ear, 'head');
+      g.add(ear);
+    });
+
+    // 2) 코 (콧대 + 코끝 + 좌우 콧볼)
+    const nose = new THREE.Group();
+    nose.position.set(0, 0.095, 0.088);
+    const bridge = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0068, 0.028, 10), this.bodyMat));
+    bridge.position.set(0, 0.008, 0.002);
+    bridge.rotation.x = -0.22;
+    nose.add(bridge);
+
+    const tip = this._enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.0072, 12, 12), this.bodyMat));
+    tip.scale.set(1.05, 0.82, 1.15);
+    tip.position.set(0, -0.006, 0.008);
+    nose.add(tip);
+
+    [-1, 1].forEach(dir => {
+      const wing = this._enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.0048, 10, 10), this.bodyMat));
+      wing.scale.set(1.0, 0.72, 0.85);
+      wing.position.set(dir * 0.0065, -0.0085, 0.003);
+      nose.add(wing);
+    });
+    tagPart(nose, 'face');
+    g.add(nose);
+
+    // 3) 눈 · 홍채 · 하이라이트 · 상/하 눈꺼풀 · 속눈썹 · 눈썹 · 볼터치
+    [-1, 1].forEach(dir => {
+      const eyePivot = new THREE.Group();
+      eyePivot.position.set(dir * 0.030, 0.114, 0.074);
+      eyePivot.rotation.y = dir * 0.16;
+
+      const eyeball = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 16, 14), this.scleraMat);
+      eyePivot.add(eyeball);
+
+      const irisG = new THREE.Group();
+      const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0068, 16), this.irisMat);
+      iris.position.z = 0.0136;
+      const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.0034, 12), this.pupilMat);
+      pupil.position.z = 0.0139;
+      const shine = new THREE.Mesh(new THREE.CircleGeometry(0.0017, 8), this.scleraMat);
+      shine.position.set(0.0022, 0.0024, 0.0141);
+      irisG.add(iris, pupil, shine);
+      eyePivot.add(irisG);
+      faceRig.irisGroups.push(irisG);
+
+      const upLidPivot = new THREE.Group();
+      const upLid = new THREE.Mesh(
+        new THREE.SphereGeometry(0.0148, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        this.bodyMat
+      );
+      const lash = new THREE.Mesh(
+        new THREE.TorusGeometry(0.0146, 0.0014, 6, 16, Math.PI * 0.75),
+        this.lashMat
+      );
+      lash.rotation.set(Math.PI / 2, 0, Math.PI * 0.125);
+      upLidPivot.add(upLid, lash);
+      upLidPivot.rotation.x = -0.35;
+      eyePivot.add(upLidPivot);
+      faceRig.upperLids.push(upLidPivot);
+
+      const loLidPivot = new THREE.Group();
+      const loLid = new THREE.Mesh(
+        new THREE.SphereGeometry(0.0146, 14, 8, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+        this.bodyMat
+      );
+      loLidPivot.add(loLid);
+      loLidPivot.rotation.x = 0.28;
+      eyePivot.add(loLidPivot);
+      faceRig.lowerLids.push(loLidPivot);
+
+      tagPart(eyePivot, 'face');
+      g.add(eyePivot);
+      faceRig.eyes.push(eyePivot);
+
+      const browPivot = new THREE.Group();
+      browPivot.position.set(dir * 0.031, 0.136, 0.081);
+      browPivot.rotation.y = dir * 0.22;
+      const browMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.0022, 0.022, 6, 10), this.browMat);
+      browMesh.rotation.z = Math.PI / 2 - dir * 0.08;
+      browMesh.scale.set(1, 1, 0.65);
+      browPivot.add(browMesh);
+      tagPart(browPivot, 'face');
+      g.add(browPivot);
+      faceRig.brows.push(browPivot);
+
+      const blush = new THREE.Mesh(new THREE.PlaneGeometry(0.032, 0.022), this.blushMat);
+      blush.position.set(dir * 0.044, 0.088, 0.074);
+      blush.rotation.y = dir * 0.45;
+      blush.userData.hitPart = 'face';
+      g.add(blush);
+    });
+
+    // 4) 입 · 상/하 입술 · 좌/우 입꼬리 · 치아 · 입안 (표정 + 립싱크용)
+    const mouthG = new THREE.Group();
+    mouthG.position.set(0, 0.056, 0.081);
+
+    const mouthInterior = new THREE.Mesh(new THREE.SphereGeometry(0.013, 14, 12), this.mouthInMat);
+    mouthInterior.scale.set(1.25, 0.2, 0.6);
+    mouthInterior.position.set(0, 0, -0.002);
+    mouthG.add(mouthInterior);
+
+    const teeth = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.0045, 0.005), this.teethMat);
+    teeth.position.set(0, 0.0025, 0.002);
+    teeth.visible = false;
+    mouthG.add(teeth);
+
+    const upperLip = new THREE.Group();
+    const upCenter = new THREE.Mesh(new THREE.CapsuleGeometry(0.0034, 0.014, 6, 10), this.lipMat);
+    upCenter.rotation.z = Math.PI / 2;
+    upCenter.scale.set(1, 1, 0.8);
+    upperLip.add(upCenter);
+    upperLip.position.set(0, 0.0032, 0.0045);
+    mouthG.add(upperLip);
+
+    const lowerLip = new THREE.Group();
+    const loCenter = new THREE.Mesh(new THREE.CapsuleGeometry(0.0040, 0.012, 6, 10), this.lipMat);
+    loCenter.rotation.z = Math.PI / 2;
+    loCenter.scale.set(1, 1, 0.85);
+    lowerLip.add(loCenter);
+    lowerLip.position.set(0, -0.0032, 0.0040);
+    mouthG.add(lowerLip);
+
+    const cornerL = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), this.lipMat);
+    const cornerR = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), this.lipMat);
+    cornerL.position.set(-0.0135, 0, 0.0018);
+    cornerR.position.set( 0.0135, 0, 0.0018);
+    mouthG.add(cornerL, cornerR);
+
+    tagPart(mouthG, 'face');
+    g.add(mouthG);
+    faceRig.mouth = { group: mouthG, upperLip, lowerLip, cornerL, cornerR, interior: mouthInterior, teeth };
+
+    // 5) 다면체 금발 보브 헤어
+    const hairGroup = new THREE.Group();
+    const capGeo = new THREE.IcosahedronGeometry(0.106, 2);
+    const cp = capGeo.attributes.position;
+    for (let i = 0; i < cp.count; i++) {
+      let x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i);
+      x *= 0.96;
+      y *= 1.05;
+      z *= 1.02;
+      if (z > 0.032 && y < 0.055) {
+        z -= 0.036 * Math.max(0, 1 - Math.abs(x) / 0.078);
+      }
+      if (y < -0.02) y = -0.02 + (y + 0.02) * 0.4;
+      cp.setXYZ(i, x, y, z);
+    }
+    capGeo.computeVertexNormals();
+    const cap = this._enableShadow(new THREE.Mesh(capGeo, this.hairMat));
+    cap.position.set(0, 0.126, -0.008);
+    hairGroup.add(cap);
+
+    [-1, 1].forEach(dir => {
+      const bang = this._enableShadow(new THREE.Mesh(new THREE.ConeGeometry(0.040, 0.105, 5), this.hairMat));
+      bang.position.set(dir * 0.050, 0.170, 0.064);
+      bang.rotation.set(0.30, dir * 0.25, dir * 0.62);
+      hairGroup.add(bang);
+
+      const sideUpper = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.155, 6), this.hairMat));
+      sideUpper.position.set(dir * 0.090, 0.094, -0.022);
+      sideUpper.rotation.set(0.08, 0, dir * -0.10);
+      sideUpper.scale.set(0.62, 1, 1.02);
+      hairGroup.add(sideUpper);
+
+      const sideTip = this._enableShadow(new THREE.Mesh(new THREE.ConeGeometry(0.031, 0.085, 6), this.hairDarkMat));
+      sideTip.position.set(dir * 0.082, 0.002, -0.010);
+      sideTip.rotation.set(Math.PI + 0.12, 0, dir * -0.22);
+      sideTip.scale.set(0.65, 1, 0.98);
+      hairGroup.add(sideTip);
+    });
+
+    const backBob = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.082, 0.17, 7), this.hairDarkMat));
+    backBob.position.set(0, 0.068, -0.044);
+    backBob.rotation.x = 0.12;
+    backBob.scale.set(1.02, 1, 0.72);
+    hairGroup.add(backBob);
+
+    tagPart(hairGroup, 'head');
+    g.add(hairGroup);
+    return { headGroup: g, faceRig };
+  }
+
+  _createArticulatedHand(dir) {
+    const hand = new THREE.Group();
+    const palm = this._enableShadow(new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.062, 0.018), this.bodyMat));
+    palm.position.y = -0.035;
+    hand.add(palm);
+
+    const specs = [
+      { x: -0.012, len: 0.050, rotZ: 0.04 },
+      { x: -0.004, len: 0.056, rotZ: 0.01 },
+      { x:  0.004, len: 0.052, rotZ: -0.02 },
+      { x:  0.012, len: 0.042, rotZ: -0.05 }
+    ];
+    specs.forEach(f => {
+      const fg = new THREE.Group();
+      fg.position.set(f.x * dir, -0.064, 0.002);
+      const s1 = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0036, f.len * 0.55, 6), this.bodyMat));
+      s1.position.y = -f.len * 0.275;
+      const s2 = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0036, 0.0026, f.len * 0.45, 6), this.bodyMat));
+      s2.position.set(-dir * 0.004, -f.len * 0.75, 0);
+      s2.rotation.z = -dir * 0.28;
+      fg.add(s1, s2);
+      fg.rotation.z = f.rotZ * dir;
+      hand.add(fg);
+    });
+
+    const thumb = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0052, 0.0038, 0.044, 6), this.bodyMat));
+    thumb.position.set(-dir * 0.022, -0.044, 0.010);
+    thumb.rotation.set(0.25, 0, -dir * 0.52);
+    hand.add(thumb);
+    tagPart(hand, 'hand');
+    return hand;
+  }
+
+  _createSculptedFoot() {
+    const f = new THREE.Group();
+    const heel = this._enableShadow(new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 0.075), this.bodyMat));
+    heel.position.set(0, -0.036, -0.008);
+    const vamp = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.031, 0.115, 8), this.bodyMat));
+    vamp.rotation.x = Math.PI / 2;
+    vamp.scale.set(1.0, 1.0, 0.62);
+    vamp.position.set(0, -0.040, 0.068);
+    const sole = this._enableShadow(new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.012, 0.165), this.bodyMat));
+    sole.position.set(0, -0.056, 0.036);
+    f.add(heel, vamp, sole);
+    return f;
+  }
+
+  _makeJoint(r, sx = 1, sy = 1, sz = 1) {
+    const m = this._enableShadow(new THREE.Mesh(new THREE.SphereGeometry(r, 18, 16), this.jointMat));
+    m.scale.set(sx, sy, sz);
+    return m;
+  }
+
+  _buildVectorRig() {
+    // 7. 계층형 전신 관절 리깅 조립 (sample.html 원본 100% 보존 + hitPart 태깅)
+    const rig = {};
+    this.rig = rig;
+
+    rig.root = new THREE.Group();
+    this.vectorRoot = rig.root;
+    this.containerRoot.add(rig.root);
+
+    rig.hips = new THREE.Group();
+    rig.hips.position.set(0, 0.945, 0);
+    rig.root.add(rig.hips);
+
+    const pelvisMesh = this._createSculptedPelvis(0.155, 0, this.bodyMat);
+    pelvisMesh.position.y = 0.005;
+    pelvisMesh.userData.hitPart = 'waist';
+    rig.hips.add(pelvisMesh);
+
+    const lowerWaistJoint = this._makeJoint(0.056, 1.25, 0.62, 0.92);
+    lowerWaistJoint.position.y = 0.095;
+    lowerWaistJoint.userData.hitPart = 'waist';
+    rig.hips.add(lowerWaistJoint);
+
+    rig.abdomen = new THREE.Group();
+    rig.abdomen.position.set(0, 0.115, 0);
+    rig.hips.add(rig.abdomen);
+
+    const abdomenMesh = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.094, 0.092, 0.088, 28), this.bodyMat));
+    abdomenMesh.position.y = 0.044;
+    abdomenMesh.scale.set(1.06, 1, 0.78);
+    abdomenMesh.userData.hitPart = 'waist';
+    rig.abdomen.add(abdomenMesh);
+
+    const upperWaistJoint = this._makeJoint(0.060, 1.24, 0.62, 0.92);
+    upperWaistJoint.position.y = 0.104;
+    upperWaistJoint.userData.hitPart = 'waist';
+    rig.abdomen.add(upperWaistJoint);
+
+    rig.chest = new THREE.Group();
+    rig.chest.position.set(0, 0.122, 0);
+    rig.abdomen.add(rig.chest);
+
+    const torsoMesh = this._createSculptedTorso(0.258, 0, this.bodyMat, 1.0);
+    torsoMesh.userData.hitPart = 'waist';
+    rig.chest.add(torsoMesh);
+
+    const neckJoint = this._makeJoint(0.036, 1.15, 0.72, 1.05);
+    neckJoint.position.y = 0.262;
+    neckJoint.userData.hitPart = 'face';
+    rig.chest.add(neckJoint);
+
+    rig.neck = new THREE.Group();
+    rig.neck.position.set(0, 0.268, 0);
+    rig.chest.add(rig.neck);
+
+    const neckMesh = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.076, 20), this.bodyMat));
+    neckMesh.position.y = 0.038;
+    neckMesh.userData.hitPart = 'face';
+    rig.neck.add(neckMesh);
+
+    const { headGroup, faceRig } = this._createSculptedHead();
+    rig.head = headGroup;
+    rig.head.position.set(0, 0.076, 0.004);
+    rig.neck.add(rig.head);
+    rig.face = faceRig;
+
+    // 양팔
+    [-1, 1].forEach(dir => {
+      const side = dir === -1 ? 'L' : 'R';
+      const shoulder = new THREE.Group();
+      shoulder.position.set(dir * 0.156, 0.215, -0.004);
+      const shJoint = this._makeJoint(0.036);
+      shJoint.userData.hitPart = 'arm';
+      shoulder.add(shJoint);
+      rig.chest.add(shoulder);
+
+      const upperArm = this._createLatheLimb(
+        [[0, 0.031], [0.18, 0.037], [0.55, 0.032], [1, 0.025]],
+        0.242, this.bodyMat, 1, 1.04
+      );
+      upperArm.position.y = -0.028;
+      upperArm.userData.hitPart = 'arm';
+      shoulder.add(upperArm);
+
+      const elbow = new THREE.Group();
+      elbow.position.set(0, -0.288, 0);
+      const elJoint = this._makeJoint(0.027);
+      elJoint.userData.hitPart = 'arm';
+      elbow.add(elJoint);
+      shoulder.add(elbow);
+
+      const foreArm = this._createLatheLimb(
+        [[0, 0.025], [0.22, 0.029], [0.68, 0.022], [1, 0.017]],
+        0.220, this.bodyMat, 0.96, 1.04
+      );
+      foreArm.position.y = -0.021;
+      foreArm.userData.hitPart = 'arm';
+      elbow.add(foreArm);
+
+      const wrist = new THREE.Group();
+      wrist.position.set(0, -0.256, 0);
+      const wrJoint = this._makeJoint(0.019);
+      wrJoint.userData.hitPart = 'hand';
+      wrist.add(wrJoint);
+      elbow.add(wrist);
+
+      const hand = this._createArticulatedHand(dir);
+      hand.position.y = -0.012;
+      wrist.add(hand);
+
+      rig['shoulder' + side] = shoulder;
+      rig['elbow' + side] = elbow;
+      rig['wrist' + side] = wrist;
+    });
+
+    // 양다리
+    [-1, 1].forEach(dir => {
+      const side = dir === -1 ? 'L' : 'R';
+      const hipJ = new THREE.Group();
+      hipJ.position.set(dir * 0.088, -0.055, 0);
+      hipJ.add(this._makeJoint(0.044));
+      rig.hips.add(hipJ);
+
+      const thigh = this._createLatheLimb(
+        [[0, 0.058], [0.16, 0.068], [0.50, 0.059], [0.85, 0.046], [1, 0.040]],
+        0.372, this.bodyMat, 0.96, 1.04
+      );
+      thigh.position.y = -0.030;
+      hipJ.add(thigh);
+
+      const knee = new THREE.Group();
+      knee.position.set(0, -0.422, 0);
+      knee.add(this._makeJoint(0.034));
+      hipJ.add(knee);
+
+      const shin = this._createLatheLimb(
+        [[0, 0.037], [0.24, 0.046], [0.46, 0.042], [0.82, 0.028], [1, 0.024]],
+        0.366, this.bodyMat, 0.95, 1.05
+      );
+      shin.position.y = -0.024;
+      knee.add(shin);
+
+      const ankle = new THREE.Group();
+      ankle.position.set(0, -0.406, 0);
+      ankle.add(this._makeJoint(0.024));
+      knee.add(ankle);
+
+      ankle.add(this._createSculptedFoot());
+
+      rig['hip' + side] = hipJ;
+      rig['knee' + side] = knee;
+      rig['ankle' + side] = ankle;
+    });
+  }
+
+  _buildOutfits() {
+    // 8. 의상 4종 오버레이 + 순수 마네킹 (sample.html 원본 100% 보존 + hitPart='waist')
+    this.outfitMap = { mannequin: [], casual: [], dress: [], sport: [], bikini: [] };
+
+    const cTop = this._createSculptedTorso(0.255, 0.006, this.outfitMats.casualTop, 1.02);
+    const cBot = this._createSculptedPelvis(0.168, 0.007, this.outfitMats.casualBottom);
+    cBot.position.y = 0.002;
+    tagPart(cTop, 'waist');
+    tagPart(cBot, 'waist');
+    this.rig.chest.add(cTop);
+    this.rig.hips.add(cBot);
+    this.outfitMap.casual.push(cTop, cBot);
+
+    const dTop = this._createSculptedTorso(0.256, 0.006, this.outfitMats.dress, 1.02);
+    const dMid = this._enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.104, 0.115, 28), this.outfitMats.dress));
+    dMid.position.y = 0.044;
+    dMid.scale.set(1.08, 1, 0.82);
+    const dSkirt = this._createLatheLimb(
+      [[0, 0.112], [0.25, 0.148], [0.65, 0.175], [1, 0.215]],
+      0.36, this.outfitMats.dress, 1.06, 0.86, 30
+    );
+    dSkirt.position.y = 0.085;
+    tagPart(dTop, 'waist');
+    tagPart(dMid, 'waist');
+    tagPart(dSkirt, 'waist');
+    this.rig.chest.add(dTop);
+    this.rig.abdomen.add(dMid);
+    this.rig.hips.add(dSkirt);
+    this.outfitMap.dress.push(dTop, dMid, dSkirt);
+
+    const sTop = this._createSculptedTorso(0.20, 0.006, this.outfitMats.sport, 1.02);
+    sTop.position.y = 0.055;
+    const sBot = this._createSculptedPelvis(0.175, 0.006, this.outfitMats.sport);
+    tagPart(sTop, 'waist');
+    tagPart(sBot, 'waist');
+    this.rig.chest.add(sTop);
+    this.rig.hips.add(sBot);
+    this.outfitMap.sport.push(sTop, sBot);
+
+    const bTop = this._createSculptedTorso(0.115, 0.007, this.outfitMats.bikini, 1.05);
+    bTop.position.y = 0.068;
+    const bBot = this._createSculptedPelvis(0.125, 0.006, this.outfitMats.bikini);
+    bBot.position.y = -0.015;
+    tagPart(bTop, 'waist');
+    tagPart(bBot, 'waist');
+    this.rig.chest.add(bTop);
+    this.rig.hips.add(bBot);
+    this.outfitMap.bikini.push(bTop, bBot);
+  }
+
+  /**
+   * 캐릭터 외형 컬러(헤어/눈동자) 적용 + 추후 .glb 자동 로드·교체 훅
+   */
+  async applyCharacterSpec(charSpec) {
+    this.activeCharSpec = charSpec;
+
+    // 벡터 마네킹의 캐릭터별 외형 톤 반영
+    if (charSpec?.appearance) {
+      if (charSpec.appearance.hairColor != null) this.hairMat.color.setHex(charSpec.appearance.hairColor);
+      if (charSpec.appearance.hairDarkColor != null) this.hairDarkMat.color.setHex(charSpec.appearance.hairDarkColor);
+      if (charSpec.appearance.irisColor != null) this.irisMat.color.setHex(charSpec.appearance.irisColor);
+    }
+
+    // 기존 GLB 정리
+    this._clearGlbModel();
+
+    // 추후 assets/characters/{charId}/model.glb 파일이 투입되면 자동 로드·교체
+    const modelUrl = charSpec?.assets?.modelUrl;
+    if (!modelUrl) return { loadedGlb: false };
+
+    try {
+      const probe = await fetch(modelUrl, { method: 'HEAD' });
+      if (!probe.ok) {
+        // 404 등 파일 미존재 시 조용히 조각형 벡터 마네킹 즉시 구동
+        this.vectorRoot.visible = true;
+        this.isGlbActive = false;
+        return { loadedGlb: false };
+      }
+
+      const gltf = await this.gltfLoader.loadAsync(modelUrl);
+      this._attachGlbModel(gltf, charSpec);
+      return { loadedGlb: true };
+    } catch {
+      this.vectorRoot.visible = true;
+      this.isGlbActive = false;
+      return { loadedGlb: false };
+    }
+  }
+
+  _clearGlbModel() {
+    if (this.glbRoot) {
+      this.containerRoot.remove(this.glbRoot);
+      this.glbRoot = null;
+    }
+    this.glbMixer = null;
+    this.glbActions = {};
+    this.glbMorphMeshes = [];
+    this.isGlbActive = false;
+    this.vectorRoot.visible = true;
+  }
+
+  _attachGlbModel(gltf, charSpec) {
+    const model = gltf.scene;
+    model.traverse(node => {
+      if (node.isMesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+        const name = (node.name || '').toLowerCase();
+        if (name.includes('hair') || name.includes('head')) node.userData.hitPart = 'head';
+        else if (name.includes('face')) node.userData.hitPart = 'face';
+        else if (name.includes('hand')) node.userData.hitPart = 'hand';
+        else if (name.includes('arm') || name.includes('shoulder')) node.userData.hitPart = 'arm';
+        else node.userData.hitPart = 'waist';
+
+        if (node.morphTargetDictionary && node.morphTargetInfluences) {
+          this.glbMorphMeshes.push(node);
+        }
+      }
+    });
+
+    this.glbRoot = model;
+    this.containerRoot.add(model);
+    this.vectorRoot.visible = false;
+    this.isGlbActive = true;
+
+    this.glbMixer = new THREE.AnimationMixer(model);
+    if (Array.isArray(gltf.animations) && gltf.animations.length > 0) {
+      gltf.animations.forEach(clip => {
+        const key = clip.name.toLowerCase();
+        this.glbActions[key] = this.glbMixer.clipAction(clip);
+      });
+    }
+
+    // 현재 포즈의 외부 모션 .glb 시도
+    this._tryPlayGlbMotion(this.currentPose, charSpec);
+  }
+
+  async _tryPlayGlbMotion(poseId, charSpec = this.activeCharSpec) {
+    if (!this.isGlbActive || !this.glbMixer) return;
+    if (this.glbActions[poseId]) {
+      Object.values(this.glbActions).forEach(a => a.fadeOut(0.25));
+      this.glbActions[poseId].reset().fadeIn(0.25).play();
+      return;
+    }
+
+    const dir = charSpec?.assets?.motionsDir;
+    if (!dir) return;
+    const motionUrl = `${dir}/${poseId}.glb`;
+    try {
+      const probe = await fetch(motionUrl, { method: 'HEAD' });
+      if (!probe.ok) return;
+      const gltf = await this.gltfLoader.loadAsync(motionUrl);
+      if (gltf.animations && gltf.animations.length > 0 && this.glbMixer) {
+        const action = this.glbMixer.clipAction(gltf.animations[0]);
+        this.glbActions[poseId] = action;
+        Object.values(this.glbActions).forEach(a => a.fadeOut(0.25));
+        action.reset().fadeIn(0.25).play();
+      }
+    } catch {
+      // 모션 파일 미존재 시 무시
+    }
+  }
+
+  setOutfit(name) {
+    if (!this.outfitMap[name]) name = 'mannequin';
+    this.currentOutfit = name;
+    Object.entries(this.outfitMap).forEach(([k, list]) => {
+      list.forEach(m => {
+        m.visible = (k === name);
+      });
+    });
+    this.setOutfitTint(this.currentTint);
+  }
+
+  /**
+   * 의상 컬러 틴트 6색 팔레트 실시간 적용
+   */
+  setOutfitTint(tintId) {
+    const tint = OUTFIT_TINTS.find(t => t.id === tintId) || OUTFIT_TINTS[0];
+    this.currentTint = tint.id;
+
+    if (tint.hex == null) {
+      // 기본 원색 복원
+      Object.entries(DEFAULT_OUTFIT_COLORS).forEach(([k, hex]) => {
+        this.outfitMats[k].color.setHex(hex);
+      });
+      return;
+    }
+
+    const baseColor = new THREE.Color(tint.hex);
+    const darkerColor = baseColor.clone().multiplyScalar(0.72);
+    this.outfitMats.casualTop.color.copy(baseColor);
+    this.outfitMats.casualBottom.color.copy(darkerColor);
+    this.outfitMats.dress.color.copy(baseColor);
+    this.outfitMats.sport.color.copy(baseColor);
+    this.outfitMats.bikini.color.copy(baseColor);
+  }
+
+  setPose(poseId) {
+    const normalized = String(poseId || 'idle').toLowerCase();
+    this.currentPose = VALID_POSES.has(normalized) ? normalized : 'idle';
+    // 일반 포즈로 전환 시 자유 모션 해제
+    this.activeMotion = null;
+    this.motionElapsed = 0;
+    if (this.currentPose !== 'idle') {
+      // 다른 포즈로 전환되면 자율 대기 행동 즉시 해제
+      this.idleAction = null;
+      this.idleExprOverride = null;
+    } else {
+      // 대기로 복귀 시 곧바로 생동감 있는 다음 행동 예약
+      this.idleNextCooldown = 1.8 + Math.random() * 2.0;
+    }
+    if (this.isGlbActive) {
+      this._tryPlayGlbMotion(this.currentPose);
+    }
+  }
+
+  /**
+   * 자유 행동 모션 (내장 16종 라이브러리 또는 AI 실시간 관절 JSON) 실행
+   */
+  setCustomMotion(motionSpec) {
+    if (!motionSpec || typeof motionSpec.compute !== 'function') {
+      this.clearCustomMotion();
+      return;
+    }
+    this.activeMotion = motionSpec;
+    this.motionElapsed = 0;
+    this.idleAction = null;
+    this.idleExprOverride = null;
+  }
+
+  clearCustomMotion() {
+    this.activeMotion = null;
+    this.motionElapsed = 0;
+  }
+
+  isLowPose() {
+    if (this.activeMotion) return Boolean(this.activeMotion.isLow);
+    return this.currentPose === 'sit_floor' || this.currentPose === 'lie_back' || this.currentPose === 'lie_side';
+  }
+
+  setExpression(exprId) {
+    const normalized = String(exprId || 'neutral').toLowerCase();
+    this.currentExpr = VALID_EXPRS.has(normalized) ? normalized : 'neutral';
+  }
+
+  setTalking(talking) {
+    this.isTalking = Boolean(talking);
+  }
+
+  triggerHeadNod() {
+    this.headNodTimer = 0.9;
+  }
+
+  /**
+   * 부위별 즉각 움찔(Flinch) 반사 모션 트리거
+   * @param {'head'|'face'|'arm'|'hand'|'waist'} part
+   */
+  triggerTouchFlinch(part) {
+    this.flinchType = part || 'waist';
+    this.flinchDuration = part === 'waist' ? 0.68 : (part === 'face' ? 0.58 : 0.52);
+    this.flinchTimer = this.flinchDuration;
+    this.flinchSide = Math.random() < 0.5 ? -1 : 1;
+    // 자율 대기 행동은 즉시 중단해 터치 반응이 최우선 보이도록 함
+    this.idleAction = null;
+    this.idleExprOverride = null;
+  }
+
+  /**
+   * 대기(idle) 자율 행동 12종 중 직전 중복 없이 다음 행동 선택
+   */
+  _pickNextIdleAction() {
+    const catalog = [
+      { id: 'hair_tuck',        dur: 3.4, expr: 'smile' },    // 금발 머리 귀 뒤로 살짝 넘기기
+      { id: 'look_around',      dur: 3.8, expr: 'neutral' },  // 주변 호기심 있게 두리번거리기
+      { id: 'head_tilt',        dur: 2.9, expr: 'smile' },    // 고개 갸웃하며 카메라 응시
+      { id: 'mini_stretch',     dur: 3.6, expr: 'happy' },    // 가볍게 어깨·팔 펴며 기지개
+      { id: 'hip_sway',         dur: 3.8, expr: 'smile' },    // 리듬 타듯 살랑살랑 체중 이동
+      { id: 'hand_check',       dur: 3.2, expr: 'neutral' },  // 왼손 들어 손끝 살펴보기
+      { id: 'arm_fold',         dur: 3.6, expr: 'neutral' },  // 가볍게 팔 모았다가 풀기
+      { id: 'shy_fidget',       dur: 3.3, expr: 'shy' },      // 양손 배 앞에서 꼼지락 + 수줍음
+      { id: 'neck_relax',       dur: 3.4, expr: 'sleepy' },   // 목 부드럽게 좌우 스트레칭
+      { id: 'mini_wave',        dur: 2.8, expr: 'wink' },     // 가볍게 작은 손인사 + 윙크
+      { id: 'hip_rest',         dur: 3.7, expr: 'smile' },    // 한쪽 손 허리에 올리고 S라인 휴식
+      { id: 'deep_breath',      dur: 3.0, expr: 'smile' }     // 깊게 숨 들이쉬며 가슴 펴기
+    ];
+    const pool = catalog.filter(c => c.id !== this.lastIdleAction);
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    this.lastIdleAction = chosen.id;
+    this.idleAction = chosen.id;
+    this.idleActionElapsed = 0;
+    this.idleActionDuration = chosen.dur;
+    this.idleExprOverride = chosen.expr;
+  }
+
+  getHeadWorldPosition(outVec) {
+    if (this.isGlbActive && this.glbRoot) {
+      outVec.set(0, 1.54, 0);
+      return outVec;
+    }
+    return this.rig.head.getWorldPosition(outVec);
+  }
+
+  getHipsWorldPosition(outVec) {
+    if (this.isGlbActive && this.glbRoot) {
+      outVec.set(0, 0.945, 0);
+      return outVec;
+    }
+    return this.rig.hips.getWorldPosition(outVec);
+  }
+
+  /**
+   * Raycaster 부위별 터치 판별
+   * @returns {'head'|'face'|'arm'|'hand'|'waist'|null}
+   */
+  raycastPart(clientX, clientY, domElement, camera) {
+    const rect = domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+
+    this._ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this._ndc, camera);
+    const targetRoot = this.isGlbActive && this.glbRoot ? this.glbRoot : this.vectorRoot;
+    const hits = this.raycaster.intersectObject(targetRoot, true);
+
+    for (const hit of hits) {
+      const obj = hit.object;
+      if (!obj.visible) continue;
+      // 숨겨진 의상 그룹 체크
+      let visibleInTree = true;
+      let cur = obj;
+      while (cur) {
+        if (!cur.visible) {
+          visibleInTree = false;
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (!visibleInTree) continue;
+
+      if (obj.userData.isSkull) {
+        // 두상 로컬 좌표로 정수리/후두부는 head, 얼굴 전면/볼은 face 정밀 판별
+        const localPt = obj.worldToLocal(hit.point.clone());
+        return (localPt.y > 0.045 || localPt.z < 0.01) ? 'head' : 'face';
+      }
+
+      if (obj.userData.hitPart) {
+        return obj.userData.hitPart;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 60fps 전신 포즈 + 표정 + 눈 깜빡임 + 실시간 립싱크 업데이트
+   * (sample.html 11~12번 보간 루프 100% 보존)
+   */
+  update(dt, t) {
+    const k = 1 - Math.exp(-7.5 * dt);
+    const kFace = 1 - Math.exp(-14.0 * dt);
+
+    // 스툴 출현/숨김 업데이트 (자유 모션 실행 중에는 스툴 숨김)
+    this.scene3d.updateStool(!this.activeMotion && this.currentPose === 'sit_chair', k);
+
+    // GLB 모델 활성 시 믹서 + MorphTarget 립싱크 업데이트
+    if (this.isGlbActive && this.glbMixer) {
+      this.glbMixer.update(dt);
+      const talkVal = this.isTalking
+        ? Math.max(0, (Math.sin(t * 15.5) * 0.5 + Math.sin(t * 23.0 + 1.2) * 0.3 + 0.35) * 0.7)
+        : 0;
+      this.glbMorphMeshes.forEach(mesh => {
+        const dict = mesh.morphTargetDictionary;
+        const inf = mesh.morphTargetInfluences;
+        for (const key of ['jawOpen', 'mouthOpen', 'viseme_aa', 'A']) {
+          if (dict[key] !== undefined) {
+            inf[dict[key]] = damp(inf[dict[key]], talkVal, kFace);
+          }
+        }
+      });
+      return;
+    }
+
+    const rig = this.rig;
+    const breath = Math.sin(t * 2.2);
+    const sway = Math.sin(t * 0.95);
+    const sway2 = Math.cos(t * 0.62);
+
+    // 기본 스탠딩 목표 포즈 (정적이지 않고 살아 숨 쉬는 지속적 생동감 베이스)
+    let hPos = [sway * 0.022, 0.945 + breath * 0.006, Math.sin(t * 0.7) * 0.005];
+    let hRot = [breath * 0.008, sway2 * 0.045, sway * 0.032];
+    let abRot = [breath * 0.012, -sway2 * 0.028, -sway * 0.022];
+    let chRot = [breath * 0.032, sway2 * 0.035, -sway * 0.018];
+    let nkRot = [Math.sin(t * 1.1) * 0.022, sway * 0.025, 0];
+    let hdRot = [
+      0.02 + Math.sin(t * 0.85) * 0.045,
+      Math.sin(t * 0.58) * 0.12 + Math.sin(t * 1.35) * 0.03,
+      Math.sin(t * 0.48) * 0.055
+    ];
+
+    let shL = [0.05 + Math.sin(t * 0.95) * 0.045, 0, -0.15 - breath * 0.024], elL = [-0.18 - breath * 0.035, 0, 0.08 + sway * 0.03], wrL = [Math.sin(t * 1.4) * 0.06, 0.25, 0.04];
+    let shR = [0.05 - Math.sin(t * 0.95) * 0.045, 0,  0.15 + breath * 0.024], elR = [-0.18 + breath * 0.035, 0, -0.08 + sway * 0.03], wrR = [Math.cos(t * 1.4) * 0.06, -0.25, -0.04];
+    const kneeShiftL = Math.max(0, sway) * 0.045;
+    const kneeShiftR = Math.max(0, -sway) * 0.045;
+    let hpL = [-kneeShiftL * 0.5, 0.02, 0.03 - sway * 0.022], knL = [0.025 + kneeShiftL, 0, 0], anL = [-0.025 - kneeShiftL * 0.5, 0, -0.03 + sway * 0.015];
+    let hpR = [-kneeShiftR * 0.5, -0.02, -0.03 - sway * 0.022], knR = [0.025 + kneeShiftR, 0, 0], anR = [-0.025 - kneeShiftR * 0.5, 0, 0.03 + sway * 0.015];
+
+    // 자율 대기(idle) 행동 12종 스케줄링 & 모션 레이어 (대화/자유모션 중이 아닐 때 자연스럽게 재생)
+    let idleLookX = 0;
+    let idleLookY = 0;
+    if (this.activeMotion) {
+      this.motionElapsed += dt;
+      const m = this.activeMotion.compute(t, this.motionElapsed);
+      if (m) {
+        if (m.hPos) hPos = m.hPos;
+        if (m.hRot) hRot = m.hRot;
+        if (m.abRot) abRot = m.abRot;
+        if (m.chRot) chRot = m.chRot;
+        if (m.nkRot) nkRot = m.nkRot;
+        if (m.hdRot) hdRot = m.hdRot;
+        if (m.shL) shL = m.shL;
+        if (m.elL) elL = m.elL;
+        if (m.wrL) wrL = m.wrL;
+        if (m.shR) shR = m.shR;
+        if (m.elR) elR = m.elR;
+        if (m.wrR) wrR = m.wrR;
+        if (m.hpL) hpL = m.hpL;
+        if (m.knL) knL = m.knL;
+        if (m.anL) anL = m.anL;
+        if (m.hpR) hpR = m.hpR;
+        if (m.knR) knR = m.knR;
+        if (m.anR) anR = m.anR;
+      }
+    } else if (this.currentPose === 'idle' && this.flinchTimer <= 0) {
+      if (this.idleAction) {
+        this.idleActionElapsed += dt;
+        const p = Math.min(1, this.idleActionElapsed / Math.max(0.1, this.idleActionDuration));
+        // 부드러운 인-아웃 엔벨로프 (0 -> 1 -> 0)
+        const env = p < 0.22
+          ? Math.sin((p / 0.22) * (Math.PI / 2))
+          : (p > 0.78 ? Math.sin(((1 - p) / 0.22) * (Math.PI / 2)) : 1);
+
+        const a = this.idleAction;
+        if (a === 'hair_tuck') {
+          // 오른손 올려 금발 보브 옆머리 귀 뒤로 쓸어 넘기기
+          const stroke = Math.sin(p * Math.PI * 2.5) * 0.14;
+          shR = [-0.62 * env + 0.05 * (1 - env), 0.15 * env, 0.15 + 1.08 * env];
+          elR = [-0.18 - 1.55 * env, 0, -0.08 - (0.35 + stroke) * env];
+          wrR = [0.22 * env, -0.55 * env, -0.25 * env];
+          hdRot[1] -= 0.14 * env;
+          hdRot[2] -= 0.15 * env;
+          chRot[1] -= 0.06 * env;
+          idleLookX = -0.0016 * env;
+        } else if (a === 'look_around') {
+          // 좌우 호기심 있게 천천히 둘러보기
+          const scan = Math.sin(p * Math.PI * 2);
+          hdRot[1] = scan * 0.42 * env;
+          hdRot[0] = (0.04 + Math.cos(p * Math.PI * 2) * 0.06) * env;
+          nkRot[1] = scan * 0.16 * env;
+          chRot[1] = scan * 0.14 * env;
+          shL[2] -= 0.08 * env;
+          shR[2] += 0.08 * env;
+          idleLookX = scan * 0.0026 * env;
+        } else if (a === 'head_tilt') {
+          // 고개 갸웃하며 양손 가볍게 배 앞으로 모으기
+          const side = this.flinchSide || 1;
+          hdRot[2] = side * 0.26 * env;
+          hdRot[0] = 0.06 * env;
+          chRot[2] = side * 0.06 * env;
+          shL = [-0.26 * env, 0, -0.10];
+          elL = [-0.68 * env, 0, 0.34 * env];
+          shR = [-0.26 * env, 0, 0.10];
+          elR = [-0.68 * env, 0, -0.34 * env];
+        } else if (a === 'mini_stretch') {
+          // 반쯤 기지개 켜듯 어깨·팔 부드럽게 펼치기
+          hPos[1] += 0.012 * env;
+          abRot[0] -= 0.06 * env;
+          chRot[0] -= 0.11 * env;
+          hdRot[0] -= 0.10 * env;
+          shL = [-0.22 * env, 0, -0.15 - 1.45 * env];
+          elL = [-0.45 * env, 0, 0.22 * env];
+          shR = [-0.22 * env, 0, 0.15 + 1.45 * env];
+          elR = [-0.45 * env, 0, -0.22 * env];
+        } else if (a === 'hip_sway') {
+          // 리듬 타듯 좌우로 살랑살랑 흔들기
+          const beat = Math.sin(p * Math.PI * 4);
+          hPos[0] = beat * 0.052 * env;
+          hRot[2] = beat * 0.075 * env;
+          hRot[1] = beat * 0.12 * env;
+          chRot[1] = -beat * 0.10 * env;
+          hdRot[2] = -beat * 0.10 * env;
+          shL = [-0.18 * env + beat * 0.12, 0, -0.26 * env];
+          elL = [-0.48 * env, 0, 0.15 * env];
+          shR = [-0.18 * env - beat * 0.12, 0, 0.26 * env];
+          elR = [-0.48 * env, 0, -0.15 * env];
+        } else if (a === 'hand_check') {
+          // 왼손 살짝 올려 손등/손톱 바라보기
+          shL = [-0.58 * env, -0.12 * env, -0.28 * env];
+          elL = [-1.05 * env, 0, 0.42 * env];
+          wrL = [0.25 * env, 0.65 * env + Math.sin(p * Math.PI * 3) * 0.25 * env, 0.15 * env];
+          hdRot[0] = 0.20 * env;
+          hdRot[1] = -0.22 * env;
+          idleLookX = -0.0018 * env;
+          idleLookY = -0.0016 * env;
+        } else if (a === 'arm_fold') {
+          // 팔을 가슴 아래로 가볍게 모았다가 풀기
+          hRot[1] = -0.12 * env;
+          chRot[1] = 0.08 * env;
+          hdRot[1] = 0.06 * env;
+          shL = [-0.46 * env, 0, -0.06];
+          elL = [-1.18 * env, 0, 0.65 * env];
+          shR = [-0.42 * env, 0, 0.06];
+          elR = [-1.12 * env, 0, -0.62 * env];
+        } else if (a === 'shy_fidget') {
+          // 수줍게 양손 배 앞에서 꼼지락 + 살짝 안짱다리
+          const fid = Math.sin(p * Math.PI * 6) * 0.07 * env;
+          chRot[0] += 0.05 * env;
+          hdRot[0] = 0.14 * env;
+          hdRot[2] = 0.12 * env;
+          shL = [-0.36 * env, 0, -0.08];
+          elL = [-0.82 * env, 0, 0.42 * env + fid];
+          shR = [-0.36 * env, 0, 0.08];
+          elR = [-0.82 * env, 0, -0.42 * env - fid];
+          hpL[1] = -0.12 * env;
+          hpR[1] = 0.12 * env;
+          idleLookX = 0.0020 * env;
+          idleLookY = -0.0012 * env;
+        } else if (a === 'neck_relax') {
+          // 목 좌우로 부드럽게 풀기
+          const tilt = Math.sin(p * Math.PI * 2);
+          nkRot[2] = tilt * 0.18 * env;
+          hdRot[2] = tilt * 0.26 * env;
+          hdRot[0] = 0.08 * env;
+          shL[2] -= 0.06 * env;
+          shR[2] += 0.06 * env;
+        } else if (a === 'mini_wave') {
+          // 가볍게 작은 손인사로 살아있음 어필
+          shR = [-0.35 * env, 0.08 * env, 0.15 + 1.72 * env];
+          elR = [-0.25 * env, 0, -0.58 * env + Math.sin(p * Math.PI * 6) * 0.28 * env];
+          wrR = [0, -0.35 * env, Math.sin(p * Math.PI * 6) * 0.22 * env];
+          hdRot[2] = -0.10 * env;
+          hdRot[1] = 0.08 * env;
+        } else if (a === 'hip_rest') {
+          // 한쪽 손 허리에 얹고 자연스러운 체중 이동 휴식
+          hPos[0] = -0.032 * env;
+          hRot[1] = -0.22 * env;
+          hRot[2] = 0.08 * env;
+          chRot[1] = 0.14 * env;
+          chRot[2] = -0.06 * env;
+          hdRot[2] = 0.09 * env;
+          shL = [0.10 * env, 0, -0.15 - 0.50 * env];
+          elL = [-0.30 * env, 0, 1.25 * env];
+          hpR[0] = -0.14 * env;
+          knR[0] = 0.18 * env;
+        } else if (a === 'deep_breath') {
+          // 깊게 숨 들이쉬며 가슴 펴고 어깨 릴랙스
+          const inhale = Math.sin(p * Math.PI);
+          hPos[1] += 0.010 * inhale;
+          chRot[0] -= 0.09 * inhale;
+          hdRot[0] -= 0.06 * inhale;
+          shL[2] -= 0.14 * inhale;
+          shR[2] += 0.14 * inhale;
+          elL[0] -= 0.12 * inhale;
+          elR[0] -= 0.12 * inhale;
+        }
+
+        if (this.idleActionElapsed >= this.idleActionDuration) {
+          this.idleAction = null;
+          this.idleExprOverride = null;
+          this.idleNextCooldown = 2.0 + Math.random() * 2.8;
+        }
+      } else {
+        this.idleNextCooldown -= dt;
+        if (this.idleNextCooldown <= 0 && !this.isTalking) {
+          this._pickNextIdleAction();
+        }
+      }
+    }
+
+    // 포즈 11종 분기 (자유 모션 미실행 시 sample.html 원본 수치 100% 보존)
+    if (this.activeMotion) {
+      // 자유 모션이 이미 목표 관절 좌표를 설정함
+    } else if (this.currentPose === 'wave') {
+      shR = [-0.25, 0.1, 2.38];
+      elR = [-0.15, 0, -0.52 + Math.sin(t * 7.2) * 0.34];
+      wrR = [0, -0.4, Math.sin(t * 7.2) * 0.22];
+      hdRot = [0.02, 0.08, -0.09];
+    } else if (this.currentPose === 'dance') {
+      const b = t * 4.4;
+      hPos = [Math.sin(b) * 0.05, 0.935 + Math.abs(Math.cos(b)) * 0.022, 0];
+      hRot = [0, Math.sin(b) * 0.22, Math.sin(b) * 0.04];
+      chRot = [0.02, -Math.sin(b) * 0.16, 0];
+      shL = [-0.55 + Math.sin(b) * 0.32, 0, -0.52]; elL = [-0.88, 0, 0.18];
+      shR = [-0.55 - Math.sin(b) * 0.32, 0,  0.52]; elR = [-0.88, 0, -0.18];
+      const kL = Math.max(0, Math.sin(b)) * 0.22;
+      const kR = Math.max(0, -Math.sin(b)) * 0.22;
+      hpL = [-kL * 0.52, 0, 0.03]; knL = [kL, 0, 0]; anL = [-kL * 0.48, 0, -0.03];
+      hpR = [-kR * 0.52, 0, -0.03]; knR = [kR, 0, 0]; anR = [-kR * 0.48, 0, 0.03];
+    } else if (this.currentPose === 'sit_chair') {
+      hPos = [0, 0.525 + breath * 0.002, -0.04];
+      hRot = [0, 0.08, 0];
+      chRot = [0.04 + breath * 0.015, -0.06, 0];
+      hdRot = [0.02, Math.sin(t * 0.6) * 0.05, -0.04];
+      hpL = [-1.52, 0.08, 0.03]; knL = [1.50, 0, 0]; anL = [0.04, 0, -0.03];
+      hpR = [-1.52, -0.08, -0.03]; knR = [1.50, 0, 0]; anR = [0.04, 0, 0.03];
+      shL = [-0.36, 0, -0.12]; elL = [-0.82, 0, -0.18]; wrL = [0.1, 0.3, 0];
+      shR = [-0.36, 0,  0.12]; elR = [-0.82, 0,  0.18]; wrR = [0.1, -0.3, 0];
+    } else if (this.currentPose === 'sit_floor') {
+      hPos = [0, 0.112, -0.04];
+      hRot = [-0.15, 0.06, 0];
+      abRot = [0.08, 0, 0];
+      chRot = [0.06 + breath * 0.015, -0.04, 0];
+      hdRot = [0.05, Math.sin(t * 0.6) * 0.06, -0.05];
+      hpL = [-2.05, 0.12, -0.14]; knL = [1.45, 0, 0]; anL = [0.75, 0, 0];
+      hpR = [-2.05, -0.12, 0.14]; knR = [1.45, 0, 0]; anR = [0.75, 0, 0];
+      shL = [0.50, 0, -0.26]; elL = [-0.10, 0, 0.04]; wrL = [0.85, 0, 0];
+      shR = [0.50, 0,  0.26]; elR = [-0.10, 0, -0.04]; wrR = [0.85, 0, 0];
+    } else if (this.currentPose === 'lie_back') {
+      hPos = [0, 0.102, -0.14];
+      hRot = [-1.52, 0, 0];
+      abRot = [0.05, 0, 0];
+      chRot = [0.06 + breath * 0.014, 0, 0];
+      nkRot = [0.18, 0, 0];
+      hdRot = [0.16, Math.sin(t * 0.5) * 0.07, 0.05];
+      hpL = [-0.06, 0, -0.08]; knL = [0.10, 0, 0]; anL = [0.22, 0, 0];
+      hpR = [-0.82, 0,  0.06]; knR = [1.52, 0, 0]; anR = [0.68, 0, 0];
+      shL = [-0.10, 0, -0.42]; elL = [-0.28, 0, 0.12]; wrL = [0, 0.3, 0];
+      shR = [-0.22, 0,  2.32]; elR = [-0.95, 0, -0.65]; wrR = [0, -0.2, 0];
+    } else if (this.currentPose === 'lie_side') {
+      hPos = [0.06, 0.145, 0];
+      hRot = [0, 0.06, -1.42];
+      abRot = [0, 0, 0.24];
+      chRot = [breath * 0.015, 0, 0.34];
+      nkRot = [0, 0, 0.28];
+      hdRot = [0.04, -0.06 + Math.sin(t * 0.55) * 0.05, 0.34];
+      shR = [-0.16, 0, 1.32]; elR = [-1.25, 0, -0.45]; wrR = [0, 0, -0.2];
+      shL = [0.08, 0, -0.14]; elL = [-0.52, 0, 0.36]; wrL = [0, 0.2, 0];
+      hpL = [-0.42, 0, -0.08]; knL = [0.76, 0, 0]; anL = [0.25, 0, 0];
+      hpR = [-0.18, 0,  0.10]; knR = [0.36, 0, 0]; anR = [0.20, 0, 0];
+    } else if (this.currentPose === 'stretch') {
+      const s = Math.sin(t * 1.4) * 0.08;
+      hPos = [0, 0.955 + breath * 0.006, 0];
+      abRot = [-0.08, 0, 0];
+      chRot = [-0.14 + s * 0.4, 0, 0];
+      hdRot = [-0.12, 0, s];
+      shL = [-0.18, 0, -2.72 + s]; elL = [-0.26, 0, 0.14]; wrL = [0, 0, 0.2];
+      shR = [-0.18, 0,  2.72 - s]; elR = [-0.26, 0, -0.14]; wrR = [0, 0, -0.2];
+      hpL = [0.04, 0, 0.04]; knL = [0.02, 0, 0];
+      hpR = [0.04, 0, -0.04]; knR = [0.02, 0, 0];
+    } else if (this.currentPose === 'model') {
+      hPos = [-0.03, 0.940 + breath * 0.003, 0];
+      hRot = [0, -0.28, 0.10];
+      abRot = [0, 0.10, -0.08];
+      chRot = [-0.04, 0.18, -0.06];
+      hdRot = [0.03, 0.08, 0.09];
+      shL = [0.12, 0, -0.68]; elL = [-0.32, 0, 1.38]; wrL = [0, 0.4, 0.3];
+      shR = [0.05, 0,  0.16]; elR = [-0.18, 0, -0.08];
+      hpL = [0.04, 0, -0.07]; knL = [0.02, 0, 0]; anL = [-0.04, 0, -0.03];
+      hpR = [-0.20, 0.16, -0.06]; knR = [0.22, 0, 0]; anR = [0.02, 0, 0.04];
+    } else if (this.currentPose === 'shy') {
+      hPos = [0, 0.938 + breath * 0.003, 0];
+      hRot = [0, 0.10, Math.sin(t * 1.6) * 0.02];
+      chRot = [0.06, -0.06, 0];
+      hdRot = [0.14, -0.08, 0.12];
+      shL = [-0.42, 0, -0.06]; elL = [-0.88, 0, 0.42]; wrL = [0, 0.4, 0];
+      shR = [-0.42, 0,  0.06]; elR = [-0.88, 0, -0.42]; wrR = [0, -0.4, 0];
+      hpL = [0.02, -0.18, 0.05]; knL = [0.08, 0, 0]; anL = [-0.08, 0, -0.05];
+      hpR = [0.02,  0.18, -0.05]; knR = [0.08, 0, 0]; anR = [-0.08, 0, 0.05];
+    } else if (this.currentPose === 'bow') {
+      hPos = [0, 0.935, -0.04];
+      abRot = [0.18, 0, 0];
+      chRot = [0.42, 0, 0];
+      hdRot = [0.12, 0, 0];
+      shL = [-0.36, 0, 0.02]; elL = [-0.55, 0, 0.36];
+      shR = [-0.36, 0, -0.02]; elR = [-0.55, 0, -0.36];
+    }
+
+    // 머리 쓰다듬기 고개 끄덕임 오버레이
+    if (this.headNodTimer > 0) {
+      this.headNodTimer = Math.max(0, this.headNodTimer - dt);
+      const nodPhase = (0.9 - this.headNodTimer) / 0.9;
+      hdRot[0] += Math.sin(nodPhase * Math.PI * 4) * 0.16 * (1 - nodPhase * 0.4);
+    }
+
+    // 부위별 즉각 움찔(Flinch) 물리 반사 오버레이 (순간 충격 -> 탄성 감쇠)
+    if (this.flinchTimer > 0) {
+      this.flinchTimer = Math.max(0, this.flinchTimer - dt);
+      const fp = 1 - this.flinchTimer / Math.max(0.01, this.flinchDuration);
+      // 빠르게 튀어 올랐다가 부드럽게 풀리는 탄성 곡선
+      const kick = Math.sin(Math.pow(fp, 0.55) * Math.PI);
+      const s = this.flinchSide;
+
+      if (this.flinchType === 'waist') {
+        // 허리 간지럼 움찔: 몸 쏙 움츠리며 어깨 바짝 올리고 팔꿈치 모음
+        hPos[1] += 0.024 * kick;
+        hPos[0] += s * 0.032 * kick;
+        abRot[0] += 0.20 * kick;
+        abRot[2] += s * 0.14 * kick;
+        chRot[0] += 0.16 * kick;
+        chRot[1] -= s * 0.18 * kick;
+        hdRot[0] -= 0.18 * kick;
+        hdRot[2] -= s * 0.22 * kick;
+        shL[0] -= 0.42 * kick; shL[2] += 0.18 * kick; elL[0] -= 0.72 * kick; elL[2] += 0.36 * kick;
+        shR[0] -= 0.42 * kick; shR[2] -= 0.18 * kick; elR[0] -= 0.72 * kick; elR[2] -= 0.36 * kick;
+      } else if (this.flinchType === 'face') {
+        // 볼/얼굴 콕 움찔: 고개 살짝 뒤로 피하며 양손이 얼굴 근처로 깜짝 올라옴
+        hPos[2] -= 0.035 * kick;
+        chRot[0] -= 0.10 * kick;
+        hdRot[0] -= 0.20 * kick;
+        hdRot[1] += s * 0.28 * kick;
+        hdRot[2] -= s * 0.22 * kick;
+        shL[0] -= 0.55 * kick; elL[0] -= 0.95 * kick;
+        shR[0] -= 0.55 * kick; elR[0] -= 0.95 * kick;
+      } else if (this.flinchType === 'arm') {
+        // 어깨/팔 톡 움찔: 어깨 들썩 + 상체 살짝 돌아봄
+        hPos[1] += 0.014 * kick;
+        chRot[1] += s * 0.22 * kick;
+        hdRot[1] += s * 0.26 * kick;
+        hdRot[2] += s * 0.14 * kick;
+        shR[2] += 0.38 * kick; elR[0] -= 0.42 * kick;
+        shL[2] -= 0.28 * kick; elL[0] -= 0.32 * kick;
+      } else if (this.flinchType === 'hand') {
+        // 손 터치: 반갑게 손 살짝 들어올리며 상체 앞으로 기울임
+        chRot[0] += 0.09 * kick;
+        hdRot[0] += 0.08 * kick;
+        hdRot[2] -= 0.12 * kick;
+        shR[0] -= 0.65 * kick; shR[2] += 0.32 * kick; elR[0] -= 0.55 * kick;
+      } else if (this.flinchType === 'head') {
+        // 머리 쓰다듬기: 기분 좋게 어깨 힘 빠지며 살짝 고개 숙임
+        hPos[1] -= 0.012 * kick;
+        chRot[0] += 0.06 * kick;
+        hdRot[0] += 0.18 * kick;
+        hdRot[2] += s * 0.14 * kick;
+      }
+    }
+
+    // 관절 보간 적용 (움찔 반사 중에는 보간 속도를 2배 빠르게 해 즉각적인 반응감 구현)
+    const kPose = this.flinchTimer > 0 ? (1 - Math.exp(-16.0 * dt)) : k;
+    rig.hips.position.x = damp(rig.hips.position.x, hPos[0], kPose);
+    rig.hips.position.y = damp(rig.hips.position.y, hPos[1], kPose);
+    rig.hips.position.z = damp(rig.hips.position.z, hPos[2], kPose);
+    lerpRot(rig.hips, hRot, kPose);
+    lerpRot(rig.abdomen, abRot, kPose);
+    lerpRot(rig.chest, chRot, kPose);
+    lerpRot(rig.neck, nkRot, kPose);
+    lerpRot(rig.head, hdRot, kPose);
+
+    lerpRot(rig.shoulderL, shL, kPose); lerpRot(rig.elbowL, elL, kPose); lerpRot(rig.wristL, wrL, kPose);
+    lerpRot(rig.shoulderR, shR, kPose); lerpRot(rig.elbowR, elR, kPose); lerpRot(rig.wristR, wrR, kPose);
+    lerpRot(rig.hipL, hpL, kPose); lerpRot(rig.kneeL, knL, kPose); lerpRot(rig.ankleL, anL, kPose);
+    lerpRot(rig.hipR, hpR, kPose); lerpRot(rig.kneeR, knR, kPose); lerpRot(rig.ankleR, anR, kPose);
+
+    // 12. 표정 + 자동 눈 깜빡임 + 실시간 립싱크 업데이트
+    // 대기 중 기본(neutral) 표정일 때는 자율 행동의 미세 표정(미소/윙크 등)을 자연스럽게 연동
+    const effectiveExpr =
+      this.currentPose === 'idle' && this.currentExpr === 'neutral' && this.idleExprOverride && !this.isTalking
+        ? this.idleExprOverride
+        : this.currentExpr;
+    const ex = EXPR_TABLE[effectiveExpr] || EXPR_TABLE.neutral;
+
+    this.blinkClock += dt;
+    let blinkAmt = 0;
+    if (this.blinkClock > this.nextBlink) {
+      const p = (this.blinkClock - this.nextBlink) / 0.14;
+      if (p < 1) {
+        blinkAmt = Math.sin(p * Math.PI);
+      } else {
+        this.blinkClock = 0;
+        this.nextBlink = 2.6 + Math.random() * 2.8;
+      }
+    }
+
+    const blinkL = (effectiveExpr === 'happy') ? 0 : blinkAmt;
+    const blinkR = (effectiveExpr === 'happy' || effectiveExpr === 'wink') ? 0 : blinkAmt;
+
+    const targetUpL = THREE.MathUtils.lerp(ex.upL, 0.42, blinkL);
+    const targetUpR = THREE.MathUtils.lerp(ex.upR, 0.42, blinkR);
+    rig.face.upperLids[0].rotation.x = damp(rig.face.upperLids[0].rotation.x, targetUpL, kFace);
+    rig.face.upperLids[1].rotation.x = damp(rig.face.upperLids[1].rotation.x, targetUpR, kFace);
+    rig.face.lowerLids[0].rotation.x = damp(rig.face.lowerLids[0].rotation.x, ex.loL, kFace);
+    rig.face.lowerLids[1].rotation.x = damp(rig.face.lowerLids[1].rotation.x, ex.loR, kFace);
+
+    // 눈썹
+    rig.face.brows[0].position.y = damp(rig.face.brows[0].position.y, ex.browY, kFace);
+    rig.face.brows[1].position.y = damp(rig.face.brows[1].position.y, ex.browY, kFace);
+    rig.face.brows[0].rotation.z = damp(rig.face.brows[0].rotation.z, -ex.browZ, kFace);
+    rig.face.brows[1].rotation.z = damp(rig.face.brows[1].rotation.z,  ex.browZ, kFace);
+
+    // 시선 미세 움직임 (자율 행동 시선 연동 포함)
+    const microLookX = ex.lookX + idleLookX + Math.sin(t * 0.9) * 0.0008;
+    const microLookY = ex.lookY + idleLookY;
+    rig.face.irisGroups.forEach(ig => {
+      ig.position.x = damp(ig.position.x, microLookX, kFace);
+      ig.position.y = damp(ig.position.y, microLookY, kFace);
+    });
+
+    // 볼터치
+    this.blushMat.opacity = damp(this.blushMat.opacity, ex.blush, k * 0.9);
+
+    // 입 & 실시간 립싱크 (TTS 연동 규격과 동일)
+    let talkPulse = 0;
+    if (this.isTalking) {
+      const wave =
+        Math.sin(t * 15.5) * 0.5 +
+        Math.sin(t * 23.0 + 1.2) * 0.3 +
+        Math.sin(t * 7.8) * 0.2;
+      talkPulse = Math.max(0, wave * 0.55 + 0.35);
+    }
+    const targetOpen = Math.min(1, Math.max(ex.mouthOpen, talkPulse * 0.78));
+    const targetWidth = this.isTalking
+      ? ex.width * (0.92 + Math.sin(t * 11.0) * 0.12)
+      : ex.width;
+
+    this.curOpen = damp(this.curOpen, targetOpen, kFace);
+    this.curSmile = damp(this.curSmile, ex.smile, kFace);
+    this.curWidth = damp(this.curWidth, targetWidth, kFace);
+
+    const m = rig.face.mouth;
+    m.upperLip.position.y = 0.0032 + this.curOpen * 0.0032;
+    m.lowerLip.position.y = -0.0032 - this.curOpen * 0.0082;
+    m.upperLip.scale.x = this.curWidth;
+    m.lowerLip.scale.x = this.curWidth * (1 - this.curOpen * 0.12);
+
+    const cornerX = 0.0135 * this.curWidth;
+    const cornerY = this.curSmile * 0.0048 - this.curOpen * 0.0012;
+    m.cornerL.position.set(-cornerX, cornerY, 0.0018);
+    m.cornerR.position.set( cornerX, cornerY, 0.0018);
+
+    m.interior.visible = this.curOpen > 0.08;
+    m.interior.scale.set(1.15 * this.curWidth, 0.15 + this.curOpen * 0.82, 0.55);
+    m.interior.position.y = -this.curOpen * 0.0022;
+    m.teeth.visible = this.curOpen > 0.22 && this.curSmile > 0.15;
+    m.teeth.position.y = 0.0024 + this.curOpen * 0.0015;
+  }
+}

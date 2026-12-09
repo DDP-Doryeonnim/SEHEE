@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>SEHEE-3D Master Vector Rig</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0e0f13;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #f3f4f6; user-select: none; -webkit-user-select: none;
+    }
+    #canvas-container { width: 100%; height: 100%; }
+
+    .badge {
+      position: fixed; top: 12px; left: 12px; z-index: 10;
+      font-size: 11px; letter-spacing: 0.03em; color: #d1d5db;
+      background: rgba(16, 17, 22, 0.72); backdrop-filter: blur(10px);
+      padding: 6px 11px; border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .top-bar {
+      position: fixed; top: 12px; right: 12px; z-index: 10;
+      display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end;
+      background: rgba(16, 17, 22, 0.72); backdrop-filter: blur(10px);
+      padding: 5px; border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .hud {
+      position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+      display: flex; flex-direction: column; gap: 6px;
+      width: min(96vw, 760px); z-index: 10;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    .hud.hidden { opacity: 0; pointer-events: none; transform: translate(-50%, 16px); }
+
+    .row {
+      display: flex; align-items: center; gap: 5px;
+      background: rgba(16, 17, 22, 0.78); backdrop-filter: blur(12px);
+      padding: 6px 8px; border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .row::-webkit-scrollbar { display: none; }
+    .row-label {
+      font-size: 10px; font-weight: 700; color: #f59e0b;
+      padding: 0 6px 0 2px; white-space: nowrap; flex-shrink: 0;
+      border-right: 1px solid rgba(255, 255, 255, 0.12); margin-right: 2px;
+    }
+
+    button {
+      background: rgba(255, 255, 255, 0.06); color: #d1d5db;
+      border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 7px;
+      padding: 5px 9px; font-size: 11px; font-weight: 600; cursor: pointer;
+      white-space: nowrap; flex-shrink: 0;
+      transition: all 0.16s ease;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
+    button.active {
+      background: linear-gradient(135deg, #f59e0b, #ea580c);
+      color: #111; border-color: #fbbf24;
+    }
+    button.toggle-on {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      color: #fff; border-color: #60a5fa;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="badge">SEHEE-3D · Full Facial &amp; Pose Vector Rig</div>
+
+  <div class="top-bar">
+    <button data-cam="full" class="cam-btn active">전신</button>
+    <button data-cam="upper" class="cam-btn">상반신</button>
+    <button data-cam="face" class="cam-btn">얼굴</button>
+    <button id="btn-bloom">블룸 OFF</button>
+    <button id="btn-ui">UI 숨김</button>
+  </div>
+
+  <div id="canvas-container"></div>
+
+  <div class="hud" id="hud">
+    <div class="row" id="outfit-bar">
+      <span class="row-label">의상</span>
+      <button data-outfit="mannequin" class="active">마네킹</button>
+      <button data-outfit="casual">사복</button>
+      <button data-outfit="dress">드레스</button>
+      <button data-outfit="sport">스포츠</button>
+      <button data-outfit="bikini">비키니</button>
+    </div>
+
+    <div class="row" id="pose-bar">
+      <span class="row-label">포즈</span>
+      <button data-pose="idle" class="active">대기</button>
+      <button data-pose="wave">손 흔들기</button>
+      <button data-pose="dance">댄스</button>
+      <button data-pose="sit_chair">의자 앉기</button>
+      <button data-pose="sit_floor">바닥 앉기</button>
+      <button data-pose="lie_back">천장 눕기</button>
+      <button data-pose="lie_side">옆으로 눕기</button>
+      <button data-pose="stretch">기지개</button>
+      <button data-pose="model">모델 포즈</button>
+      <button data-pose="shy">수줍음</button>
+      <button data-pose="bow">인사</button>
+    </div>
+
+    <div class="row" id="expr-bar">
+      <span class="row-label">표정</span>
+      <button data-expr="neutral" class="active">기본</button>
+      <button data-expr="smile">미소</button>
+      <button data-expr="happy">활짝 웃음</button>
+      <button data-expr="shy">수줍음</button>
+      <button data-expr="surprised">놀람</button>
+      <button data-expr="wink">윙크</button>
+      <button data-expr="angry">삐짐</button>
+      <button data-expr="sleepy">졸림</button>
+      <button id="btn-talk">립싱크 OFF</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+    // 1. 씬 · 경량 최적화 렌더러 · 선택적 블룸
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f1014);
+    scene.fog = new THREE.FogExp2(0x0f1014, 0.12);
+
+    const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.05, 35);
+    camera.position.set(0.26, 1.18, 3.2);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.04;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.42;
+
+    let bloomEnabled = false;
+    let composer = null;
+    function ensureComposer() {
+      if (composer) return;
+      composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 2)),
+        0.5, 0.4, 0.88
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+    }
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.88, 0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.minDistance = 0.42;
+    controls.maxDistance = 5.5;
+    controls.maxPolarAngle = Math.PI * 0.505;
+    controls.update();
+
+    // 2. 3점 스튜디오 조명 (경량 1024 그림자)
+    const keyLight = new THREE.DirectionalLight(0xfff2e3, 2.3);
+    keyLight.position.set(2.1, 3.3, 2.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 9;
+    keyLight.shadow.camera.left = -1.6;
+    keyLight.shadow.camera.right = 1.6;
+    keyLight.shadow.camera.top = 2.2;
+    keyLight.shadow.camera.bottom = -0.6;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.015;
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xc7d7f5, 0.65);
+    fillLight.position.set(-2.5, 1.6, 1.4);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffcf87, 1.3);
+    rimLight.position.set(-0.6, 2.4, -2.5);
+    scene.add(rimLight);
+
+    const ringBounceLight = new THREE.PointLight(0xff9b3d, 0.85, 1.9, 1.8);
+    ringBounceLight.position.set(0, 0.14, 0.1);
+    scene.add(ringBounceLight);
+
+    // 3. 바닥 그리드 + 발광 링 + 스튜디오 스툴(의자 앉기 전용)
+    function createFloorGridTexture() {
+      const s = 256, c = document.createElement('canvas');
+      c.width = s; c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#121318';
+      ctx.fillRect(0, 0, s, s);
+      ctx.strokeStyle = 'rgba(255,255,255,0.065)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, s - 2, s - 2);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(28, 28);
+      return tex;
+    }
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(18, 18),
+      new THREE.MeshStandardMaterial({ map: createFloorGridTexture(), roughness: 0.72, metalness: 0.18 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const glowRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.45, 0.0085, 12, 96),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.55, 0.72) })
+    );
+    glowRing.rotation.x = Math.PI / 2;
+    glowRing.position.y = 0.008;
+    scene.add(glowRing);
+
+    function createRingHaloTexture() {
+      const s = 256, c = document.createElement('canvas');
+      c.width = s; c.height = s;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(128, 128, 70, 128, 128, 126);
+      g.addColorStop(0.0, 'rgba(255,155,60,0)');
+      g.addColorStop(0.44, 'rgba(255,165,70,0.34)');
+      g.addColorStop(0.55, 'rgba(255,215,135,0.72)');
+      g.addColorStop(0.68, 'rgba(255,140,45,0.22)');
+      g.addColorStop(1.0, 'rgba(255,130,40,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, s, s);
+      return new THREE.CanvasTexture(c);
+    }
+
+    const ringHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.22, 1.22),
+      new THREE.MeshBasicMaterial({
+        map: createRingHaloTexture(),
+        transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+      })
+    );
+    ringHalo.rotation.x = -Math.PI / 2;
+    ringHalo.position.y = 0.002;
+    scene.add(ringHalo);
+
+    // 의자 앉기용 미니멀 스튜디오 스툴
+    const studioStool = new THREE.Group();
+    const stoolMat = new THREE.MeshStandardMaterial({ color: 0x1e2028, roughness: 0.45, metalness: 0.35 });
+    const stoolAccent = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.6 });
+    const stoolTop = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.18, 0.055, 28), stoolMat);
+    stoolTop.position.y = 0.427; stoolTop.castShadow = true; stoolTop.receiveShadow = true;
+    const stoolRim = new THREE.Mesh(new THREE.TorusGeometry(0.186, 0.004, 8, 36), stoolAccent);
+    stoolRim.rotation.x = Math.PI / 2; stoolRim.position.y = 0.427;
+    const stoolCol = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 0.40, 18), stoolMat);
+    stoolCol.position.y = 0.20; stoolCol.castShadow = true;
+    const stoolBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.17, 0.02, 24), stoolMat);
+    stoolBase.position.y = 0.01; stoolBase.receiveShadow = true;
+    studioStool.add(stoolTop, stoolRim, stoolCol, stoolBase);
+    studioStool.position.set(0, 0, -0.05);
+    studioStool.scale.set(0.001, 0.001, 0.001);
+    studioStool.visible = false;
+    scene.add(studioStool);
+
+    // 4. 재질 정의
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd9c2ad, roughness: 0.52, metalness: 0.04 });
+    const jointMat = new THREE.MeshStandardMaterial({ color: 0xc9581b, roughness: 0.30, metalness: 0.22 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0xe6be57, roughness: 0.44, metalness: 0.06, flatShading: true });
+    const hairDarkMat = new THREE.MeshStandardMaterial({ color: 0xcda13f, roughness: 0.50, metalness: 0.05, flatShading: true });
+    const browMat = new THREE.MeshStandardMaterial({ color: 0xb88c38, roughness: 0.55 });
+    const scleraMat = new THREE.MeshStandardMaterial({ color: 0xfafafa, roughness: 0.18 });
+    const irisMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.14, metalness: 0.1 });
+    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.1 });
+    const lashMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.6 });
+    const lipMat = new THREE.MeshStandardMaterial({ color: 0xc97872, roughness: 0.36 });
+    const mouthInMat = new THREE.MeshStandardMaterial({ color: 0x4a1920, roughness: 0.85 });
+    const teethMat = new THREE.MeshStandardMaterial({ color: 0xfdfdfd, roughness: 0.25 });
+
+    function createBlushTexture() {
+      const s = 128, c = document.createElement('canvas');
+      c.width = s; c.height = s;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+      g.addColorStop(0, 'rgba(244, 114, 130, 0.85)');
+      g.addColorStop(0.55, 'rgba(244, 114, 130, 0.32)');
+      g.addColorStop(1, 'rgba(244, 114, 130, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, s, s);
+      return new THREE.CanvasTexture(c);
+    }
+    const blushMat = new THREE.MeshBasicMaterial({
+      map: createBlushTexture(), transparent: true, opacity: 0.0, depthWrite: false
+    });
+
+    const outfitMats = {
+      casualTop: new THREE.MeshStandardMaterial({ color: 0xefefef, roughness: 0.78 }),
+      casualBottom: new THREE.MeshStandardMaterial({ color: 0x456b96, roughness: 0.82 }),
+      dress: new THREE.MeshStandardMaterial({ color: 0x191a20, roughness: 0.46, metalness: 0.08 }),
+      sport: new THREE.MeshStandardMaterial({ color: 0x2f3b4c, roughness: 0.55 }),
+      bikini: new THREE.MeshStandardMaterial({ color: 0xd93855, roughness: 0.38 })
+    };
+
+    // 5. 조각형 메쉬 유틸리티
+    function enableShadow(m) { m.castShadow = true; m.receiveShadow = true; return m; }
+
+    function createLatheLimb(profile, len, mat, sx = 1, sz = 1, segs = 22) {
+      const pts = [new THREE.Vector2(0.0001, 0)];
+      for (const [t, r] of profile) pts.push(new THREE.Vector2(r, -t * len));
+      pts.push(new THREE.Vector2(0.0001, -len));
+      const geo = new THREE.LatheGeometry(pts, segs);
+      geo.scale(sx, 1, sz);
+      geo.computeVertexNormals();
+      return enableShadow(new THREE.Mesh(geo, mat));
+    }
+
+    function createSculptedTorso(height, inflate = 0, mat = bodyMat, bustBoost = 1.0) {
+      const geo = new THREE.CylinderGeometry(1, 1, height, 36, 20, false);
+      geo.translate(0, height / 2, 0);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const t = THREE.MathUtils.clamp(y / height, 0, 1);
+        const ang = Math.atan2(x, z);
+        const rLen = Math.hypot(x, z);
+        if (rLen < 0.0001) continue;
+        const nx = x / rLen, nz = z / rLen;
+
+        let rx = 0.095 + Math.sin(t * Math.PI * 0.78) * 0.046 + (t > 0.72 ? (t - 0.72) * 0.04 : 0);
+        if (t > 0.90) rx *= THREE.MathUtils.lerp(1.0, 0.76, (t - 0.90) / 0.10);
+        if (t < 0.08) rx *= THREE.MathUtils.lerp(0.86, 1.0, t / 0.08);
+        let rz = 0.068 + Math.sin(t * Math.PI * 0.85) * 0.024;
+        if (t > 0.90) rz *= THREE.MathUtils.lerp(1.0, 0.74, (t - 0.90) / 0.10);
+
+        let bustZ = 0;
+        if (nz > 0.05 && t > 0.20 && t < 0.82) {
+          const vt = Math.sin(((t - 0.20) / 0.62) * Math.PI);
+          const sideLobe = Math.exp(-Math.pow((Math.abs(ang) - 0.44) / 0.44, 2));
+          bustZ = Math.pow(vt, 1.25) * sideLobe * 0.044 * bustBoost;
+        }
+        const backOffset = (nz < -0.2) ? Math.sin(t * Math.PI) * 0.008 * Math.abs(nz) : 0;
+        pos.setXYZ(i, nx * (rx + inflate) * rLen, y, (nz * (rz + inflate) + (bustZ + backOffset) * Math.sign(nz || 1)) * rLen);
+      }
+      geo.computeVertexNormals();
+      return enableShadow(new THREE.Mesh(geo, mat));
+    }
+
+    function createSculptedPelvis(height, inflate = 0, mat = bodyMat) {
+      const geo = new THREE.CylinderGeometry(1, 1, height, 34, 16, false);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const t = THREE.MathUtils.clamp((y + height / 2) / height, 0, 1);
+        const rLen = Math.hypot(x, z);
+        if (rLen < 0.0001) continue;
+        const nx = x / rLen, nz = z / rLen;
+
+        let rx = 0.098 + Math.sin(t * Math.PI) * 0.042;
+        if (t < 0.35) rx = THREE.MathUtils.lerp(0.048, 0.138, Math.pow(t / 0.35, 0.65));
+        let rz = 0.072 + Math.sin(t * Math.PI) * 0.026;
+        if (t < 0.30) rz = THREE.MathUtils.lerp(0.046, 0.092, t / 0.30);
+        const glute = (nz < 0 && t > 0.15 && t < 0.85) ? Math.sin(((t - 0.15) / 0.70) * Math.PI) * Math.abs(nz) * 0.022 : 0;
+        pos.setXYZ(i, nx * (rx + inflate) * rLen, y, (nz * (rz + inflate) - glute) * rLen);
+      }
+      geo.computeVertexNormals();
+      return enableShadow(new THREE.Mesh(geo, mat));
+    }
+
+    // 6. 풀 페이셜 리깅 헤드 (눈·눈꺼풀·속눈썹·눈썹·코·입술·치아·귀·볼터치·금발 보브)
+    function createSculptedHead() {
+      const g = new THREE.Group();
+      const faceRig = { eyes: [], upperLids: [], lowerLids: [], brows: [], irisGroups: [] };
+
+      // 두상 메쉬
+      const geo = new THREE.SphereGeometry(0.10, 30, 24);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        x *= 0.84; y *= 1.12; z *= 0.94;
+        if (y < 0) {
+          const chinT = THREE.MathUtils.clamp(-y / 0.112, 0, 1);
+          x *= 1 - chinT * 0.44;
+          if (z > 0) z *= 1 - chinT * 0.14;
+        }
+        // 눈가 살짝 오목하게 패임
+        if (z > 0.045) {
+          const eyeSocket = Math.exp(-Math.pow((Math.abs(x) - 0.030) / 0.018, 2)) * Math.exp(-Math.pow((y - 0.008) / 0.015, 2));
+          z -= eyeSocket * 0.008;
+        }
+        pos.setXYZ(i, x, y, z);
+      }
+      geo.computeVertexNormals();
+      const skull = enableShadow(new THREE.Mesh(geo, bodyMat));
+      skull.position.y = 0.105;
+      g.add(skull);
+
+      // 1) 좌·우 귀 (외이각 + 귓볼 입체 조형)
+      [-1, 1].forEach(dir => {
+        const ear = new THREE.Group();
+        ear.position.set(dir * 0.082, 0.102, -0.006);
+        ear.rotation.set(0.05, dir * 0.42, dir * -0.14);
+
+        const outerEar = enableShadow(new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.0045, 8, 16, Math.PI * 1.45), bodyMat));
+        outerEar.scale.set(0.75, 1.35, 0.7);
+        outerEar.rotation.z = dir === -1 ? 0.55 : -2.1;
+        ear.add(outerEar);
+
+        const earBase = enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.013, 12, 12), bodyMat));
+        earBase.scale.set(0.45, 1.32, 0.82);
+        earBase.position.set(-dir * 0.003, -0.002, -0.002);
+        ear.add(earBase);
+
+        const lobe = enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.0065, 10, 10), bodyMat));
+        lobe.position.set(dir * 0.001, -0.018, 0.001);
+        ear.add(lobe);
+        g.add(ear);
+      });
+
+      // 2) 코 (콧대 + 코끝 + 좌우 콧볼)
+      const nose = new THREE.Group();
+      nose.position.set(0, 0.095, 0.088);
+      const bridge = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0068, 0.028, 10), bodyMat));
+      bridge.position.set(0, 0.008, 0.002);
+      bridge.rotation.x = -0.22;
+      nose.add(bridge);
+
+      const tip = enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.0072, 12, 12), bodyMat));
+      tip.scale.set(1.05, 0.82, 1.15);
+      tip.position.set(0, -0.006, 0.008);
+      nose.add(tip);
+
+      [-1, 1].forEach(dir => {
+        const wing = enableShadow(new THREE.Mesh(new THREE.SphereGeometry(0.0048, 10, 10), bodyMat));
+        wing.scale.set(1.0, 0.72, 0.85);
+        wing.position.set(dir * 0.0065, -0.0085, 0.003);
+        nose.add(wing);
+      });
+      g.add(nose);
+
+      // 3) 눈 · 홍채 · 하이라이트 · 상/하 눈꺼풀 · 속눈썹 · 눈썹
+      [-1, 1].forEach(dir => {
+        const eyePivot = new THREE.Group();
+        eyePivot.position.set(dir * 0.030, 0.114, 0.074);
+        eyePivot.rotation.y = dir * 0.16;
+
+        // 안구
+        const eyeball = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 16, 14), scleraMat);
+        eyePivot.add(eyeball);
+
+        // 홍채 + 동공 + 반사광 (시선 이동용 그룹)
+        const irisG = new THREE.Group();
+        const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0068, 16), irisMat);
+        iris.position.z = 0.0136;
+        const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.0034, 12), pupilMat);
+        pupil.position.z = 0.0139;
+        const shine = new THREE.Mesh(new THREE.CircleGeometry(0.0017, 8), scleraMat);
+        shine.position.set(0.0022, 0.0024, 0.0141);
+        irisG.add(iris, pupil, shine);
+        eyePivot.add(irisG);
+        faceRig.irisGroups.push(irisG);
+
+        // 상단 눈꺼풀 + 속눈썹 (X축 회전으로 깜빡임·윙크·졸림 구현)
+        const upLidPivot = new THREE.Group();
+        const upLid = new THREE.Mesh(
+          new THREE.SphereGeometry(0.0148, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          bodyMat
+        );
+        const lash = new THREE.Mesh(
+          new THREE.TorusGeometry(0.0146, 0.0014, 6, 16, Math.PI * 0.75),
+          lashMat
+        );
+        lash.rotation.set(Math.PI / 2, 0, Math.PI * 0.125);
+        upLidPivot.add(upLid, lash);
+        upLidPivot.rotation.x = -0.35; // 기본 뜬 상태
+        eyePivot.add(upLidPivot);
+        faceRig.upperLids.push(upLidPivot);
+
+        // 하단 눈꺼풀 (눈웃음/찡그림 시 올라옴)
+        const loLidPivot = new THREE.Group();
+        const loLid = new THREE.Mesh(
+          new THREE.SphereGeometry(0.0146, 14, 8, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+          bodyMat
+        );
+        loLidPivot.add(loLid);
+        loLidPivot.rotation.x = 0.28;
+        eyePivot.add(loLidPivot);
+        faceRig.lowerLids.push(loLidPivot);
+
+        g.add(eyePivot);
+        faceRig.eyes.push(eyePivot);
+
+        // 눈썹 (아치형 조형)
+        const browPivot = new THREE.Group();
+        browPivot.position.set(dir * 0.031, 0.136, 0.081);
+        browPivot.rotation.y = dir * 0.22;
+        const browMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.0022, 0.022, 6, 10), browMat);
+        browMesh.rotation.z = Math.PI / 2 - dir * 0.08;
+        browMesh.scale.set(1, 1, 0.65);
+        browPivot.add(browMesh);
+        g.add(browPivot);
+        faceRig.brows.push(browPivot);
+
+        // 볼터치 (수줍음/웃음 시 서서히 발색)
+        const blush = new THREE.Mesh(new THREE.PlaneGeometry(0.032, 0.022), blushMat);
+        blush.position.set(dir * 0.044, 0.088, 0.074);
+        blush.rotation.y = dir * 0.45;
+        g.add(blush);
+      });
+
+      // 4) 입 · 상/하 입술 · 좌/우 입꼬리 · 치아 · 입안 (표정 + 립싱크용)
+      const mouthG = new THREE.Group();
+      mouthG.position.set(0, 0.056, 0.081);
+
+      const mouthInterior = new THREE.Mesh(new THREE.SphereGeometry(0.013, 14, 12), mouthInMat);
+      mouthInterior.scale.set(1.25, 0.2, 0.6);
+      mouthInterior.position.set(0, 0, -0.002);
+      mouthG.add(mouthInterior);
+
+      const teeth = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.0045, 0.005), teethMat);
+      teeth.position.set(0, 0.0025, 0.002);
+      teeth.visible = false;
+      mouthG.add(teeth);
+
+      const upperLip = new THREE.Group();
+      const upCenter = new THREE.Mesh(new THREE.CapsuleGeometry(0.0034, 0.014, 6, 10), lipMat);
+      upCenter.rotation.z = Math.PI / 2;
+      upCenter.scale.set(1, 1, 0.8);
+      upperLip.add(upCenter);
+      upperLip.position.set(0, 0.0032, 0.0045);
+      mouthG.add(upperLip);
+
+      const lowerLip = new THREE.Group();
+      const loCenter = new THREE.Mesh(new THREE.CapsuleGeometry(0.0040, 0.012, 6, 10), lipMat);
+      loCenter.rotation.z = Math.PI / 2;
+      loCenter.scale.set(1, 1, 0.85);
+      lowerLip.add(loCenter);
+      lowerLip.position.set(0, -0.0032, 0.0040);
+      mouthG.add(lowerLip);
+
+      const cornerL = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), lipMat);
+      const cornerR = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), lipMat);
+      cornerL.position.set(-0.0135, 0, 0.0018);
+      cornerR.position.set( 0.0135, 0, 0.0018);
+      mouthG.add(cornerL, cornerR);
+
+      g.add(mouthG);
+      faceRig.mouth = { group: mouthG, upperLip, lowerLip, cornerL, cornerR, interior: mouthInterior, teeth };
+
+      // 5) 다면체 금발 보브 헤어 (귀가 살짝 보이도록 사이드 정리)
+      const hairGroup = new THREE.Group();
+      const capGeo = new THREE.IcosahedronGeometry(0.106, 2);
+      const cp = capGeo.attributes.position;
+      for (let i = 0; i < cp.count; i++) {
+        let x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i);
+        x *= 0.96; y *= 1.05; z *= 1.02;
+        if (z > 0.032 && y < 0.055) {
+          z -= 0.036 * Math.max(0, 1 - Math.abs(x) / 0.078);
+        }
+        if (y < -0.02) y = -0.02 + (y + 0.02) * 0.4;
+        cp.setXYZ(i, x, y, z);
+      }
+      capGeo.computeVertexNormals();
+      const cap = enableShadow(new THREE.Mesh(capGeo, hairMat));
+      cap.position.set(0, 0.126, -0.008);
+      hairGroup.add(cap);
+
+      [-1, 1].forEach(dir => {
+        const bang = enableShadow(new THREE.Mesh(new THREE.ConeGeometry(0.040, 0.105, 5), hairMat));
+        bang.position.set(dir * 0.050, 0.170, 0.064);
+        bang.rotation.set(0.30, dir * 0.25, dir * 0.62);
+        hairGroup.add(bang);
+
+        const sideUpper = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.155, 6), hairMat));
+        sideUpper.position.set(dir * 0.090, 0.094, -0.022);
+        sideUpper.rotation.set(0.08, 0, dir * -0.10);
+        sideUpper.scale.set(0.62, 1, 1.02);
+        hairGroup.add(sideUpper);
+
+        const sideTip = enableShadow(new THREE.Mesh(new THREE.ConeGeometry(0.031, 0.085, 6), hairDarkMat));
+        sideTip.position.set(dir * 0.082, 0.002, -0.010);
+        sideTip.rotation.set(Math.PI + 0.12, 0, dir * -0.22);
+        sideTip.scale.set(0.65, 1, 0.98);
+        hairGroup.add(sideTip);
+      });
+
+      const backBob = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.082, 0.17, 7), hairDarkMat));
+      backBob.position.set(0, 0.068, -0.044);
+      backBob.rotation.x = 0.12;
+      backBob.scale.set(1.02, 1, 0.72);
+      hairGroup.add(backBob);
+
+      g.add(hairGroup);
+      return { headGroup: g, faceRig };
+    }
+
+    function createArticulatedHand(dir) {
+      const hand = new THREE.Group();
+      const palm = enableShadow(new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.062, 0.018), bodyMat));
+      palm.position.y = -0.035;
+      hand.add(palm);
+
+      const specs = [
+        { x: -0.012, len: 0.050, rotZ: 0.04 },
+        { x: -0.004, len: 0.056, rotZ: 0.01 },
+        { x:  0.004, len: 0.052, rotZ: -0.02 },
+        { x:  0.012, len: 0.042, rotZ: -0.05 }
+      ];
+      specs.forEach(f => {
+        const fg = new THREE.Group();
+        fg.position.set(f.x * dir, -0.064, 0.002);
+        const s1 = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0036, f.len * 0.55, 6), bodyMat));
+        s1.position.y = -f.len * 0.275;
+        const s2 = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0036, 0.0026, f.len * 0.45, 6), bodyMat));
+        s2.position.set(-dir * 0.004, -f.len * 0.75, 0);
+        s2.rotation.z = -dir * 0.28;
+        fg.add(s1, s2);
+        fg.rotation.z = f.rotZ * dir;
+        hand.add(fg);
+      });
+
+      const thumb = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.0052, 0.0038, 0.044, 6), bodyMat));
+      thumb.position.set(-dir * 0.022, -0.044, 0.010);
+      thumb.rotation.set(0.25, 0, -dir * 0.52);
+      hand.add(thumb);
+      return hand;
+    }
+
+    function createSculptedFoot() {
+      const f = new THREE.Group();
+      const heel = enableShadow(new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 0.075), bodyMat));
+      heel.position.set(0, -0.036, -0.008);
+      const vamp = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.031, 0.115, 8), bodyMat));
+      vamp.rotation.x = Math.PI / 2;
+      vamp.scale.set(1.0, 1.0, 0.62);
+      vamp.position.set(0, -0.040, 0.068);
+      const sole = enableShadow(new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.012, 0.165), bodyMat));
+      sole.position.set(0, -0.056, 0.036);
+      f.add(heel, vamp, sole);
+      return f;
+    }
+
+    function makeJoint(r, sx = 1, sy = 1, sz = 1) {
+      const m = enableShadow(new THREE.Mesh(new THREE.SphereGeometry(r, 18, 16), jointMat));
+      m.scale.set(sx, sy, sz);
+      return m;
+    }
+
+    // 7. 계층형 전신 관절 리깅 조립
+    const rig = {};
+    rig.root = new THREE.Group();
+    scene.add(rig.root);
+
+    rig.hips = new THREE.Group();
+    rig.hips.position.set(0, 0.945, 0);
+    rig.root.add(rig.hips);
+
+    const pelvisMesh = createSculptedPelvis(0.155, 0, bodyMat);
+    pelvisMesh.position.y = 0.005;
+    rig.hips.add(pelvisMesh);
+
+    const lowerWaistJoint = makeJoint(0.056, 1.25, 0.62, 0.92);
+    lowerWaistJoint.position.y = 0.095;
+    rig.hips.add(lowerWaistJoint);
+
+    rig.abdomen = new THREE.Group();
+    rig.abdomen.position.set(0, 0.115, 0);
+    rig.hips.add(rig.abdomen);
+
+    const abdomenMesh = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.094, 0.092, 0.088, 28), bodyMat));
+    abdomenMesh.position.y = 0.044;
+    abdomenMesh.scale.set(1.06, 1, 0.78);
+    rig.abdomen.add(abdomenMesh);
+
+    const upperWaistJoint = makeJoint(0.060, 1.24, 0.62, 0.92);
+    upperWaistJoint.position.y = 0.104;
+    rig.abdomen.add(upperWaistJoint);
+
+    rig.chest = new THREE.Group();
+    rig.chest.position.set(0, 0.122, 0);
+    rig.abdomen.add(rig.chest);
+
+    rig.chest.add(createSculptedTorso(0.258, 0, bodyMat, 1.0));
+
+    const neckJoint = makeJoint(0.036, 1.15, 0.72, 1.05);
+    neckJoint.position.y = 0.262;
+    rig.chest.add(neckJoint);
+
+    rig.neck = new THREE.Group();
+    rig.neck.position.set(0, 0.268, 0);
+    rig.chest.add(rig.neck);
+
+    const neckMesh = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.076, 20), bodyMat));
+    neckMesh.position.y = 0.038;
+    rig.neck.add(neckMesh);
+
+    const { headGroup, faceRig } = createSculptedHead();
+    rig.head = headGroup;
+    rig.head.position.set(0, 0.076, 0.004);
+    rig.neck.add(rig.head);
+    rig.face = faceRig;
+
+    // 양팔
+    [-1, 1].forEach(dir => {
+      const side = dir === -1 ? 'L' : 'R';
+      const shoulder = new THREE.Group();
+      shoulder.position.set(dir * 0.156, 0.215, -0.004);
+      shoulder.add(makeJoint(0.036));
+      rig.chest.add(shoulder);
+
+      const upperArm = createLatheLimb([[0, 0.031], [0.18, 0.037], [0.55, 0.032], [1, 0.025]], 0.242, bodyMat, 1, 1.04);
+      upperArm.position.y = -0.028;
+      shoulder.add(upperArm);
+
+      const elbow = new THREE.Group();
+      elbow.position.set(0, -0.288, 0);
+      elbow.add(makeJoint(0.027));
+      shoulder.add(elbow);
+
+      const foreArm = createLatheLimb([[0, 0.025], [0.22, 0.029], [0.68, 0.022], [1, 0.017]], 0.220, bodyMat, 0.96, 1.04);
+      foreArm.position.y = -0.021;
+      elbow.add(foreArm);
+
+      const wrist = new THREE.Group();
+      wrist.position.set(0, -0.256, 0);
+      wrist.add(makeJoint(0.019));
+      elbow.add(wrist);
+
+      const hand = createArticulatedHand(dir);
+      hand.position.y = -0.012;
+      wrist.add(hand);
+
+      rig['shoulder' + side] = shoulder;
+      rig['elbow' + side] = elbow;
+      rig['wrist' + side] = wrist;
+    });
+
+    // 양다리
+    [-1, 1].forEach(dir => {
+      const side = dir === -1 ? 'L' : 'R';
+      const hipJ = new THREE.Group();
+      hipJ.position.set(dir * 0.088, -0.055, 0);
+      hipJ.add(makeJoint(0.044));
+      rig.hips.add(hipJ);
+
+      const thigh = createLatheLimb([[0, 0.058], [0.16, 0.068], [0.50, 0.059], [0.85, 0.046], [1, 0.040]], 0.372, bodyMat, 0.96, 1.04);
+      thigh.position.y = -0.030;
+      hipJ.add(thigh);
+
+      const knee = new THREE.Group();
+      knee.position.set(0, -0.422, 0);
+      knee.add(makeJoint(0.034));
+      hipJ.add(knee);
+
+      const shin = createLatheLimb([[0, 0.037], [0.24, 0.046], [0.46, 0.042], [0.82, 0.028], [1, 0.024]], 0.366, bodyMat, 0.95, 1.05);
+      shin.position.y = -0.024;
+      knee.add(shin);
+
+      const ankle = new THREE.Group();
+      ankle.position.set(0, -0.406, 0);
+      ankle.add(makeJoint(0.024));
+      knee.add(ankle);
+
+      ankle.add(createSculptedFoot());
+
+      rig['hip' + side] = hipJ;
+      rig['knee' + side] = knee;
+      rig['ankle' + side] = ankle;
+    });
+
+    // 8. 의상 4종 오버레이 + 순수 마네킹
+    const outfitMap = { mannequin: [], casual: [], dress: [], sport: [], bikini: [] };
+
+    const cTop = createSculptedTorso(0.255, 0.006, outfitMats.casualTop, 1.02);
+    const cBot = createSculptedPelvis(0.168, 0.007, outfitMats.casualBottom);
+    cBot.position.y = 0.002;
+    rig.chest.add(cTop); rig.hips.add(cBot);
+    outfitMap.casual.push(cTop, cBot);
+
+    const dTop = createSculptedTorso(0.256, 0.006, outfitMats.dress, 1.02);
+    const dMid = enableShadow(new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.104, 0.115, 28), outfitMats.dress));
+    dMid.position.y = 0.044; dMid.scale.set(1.08, 1, 0.82);
+    const dSkirt = createLatheLimb([[0, 0.112], [0.25, 0.148], [0.65, 0.175], [1, 0.215]], 0.36, outfitMats.dress, 1.06, 0.86, 30);
+    dSkirt.position.y = 0.085;
+    rig.chest.add(dTop); rig.abdomen.add(dMid); rig.hips.add(dSkirt);
+    outfitMap.dress.push(dTop, dMid, dSkirt);
+
+    const sTop = createSculptedTorso(0.20, 0.006, outfitMats.sport, 1.02);
+    sTop.position.y = 0.055;
+    const sBot = createSculptedPelvis(0.175, 0.006, outfitMats.sport);
+    rig.chest.add(sTop); rig.hips.add(sBot);
+    outfitMap.sport.push(sTop, sBot);
+
+    const bTop = createSculptedTorso(0.115, 0.007, outfitMats.bikini, 1.05);
+    bTop.position.y = 0.068;
+    const bBot = createSculptedPelvis(0.125, 0.006, outfitMats.bikini);
+    bBot.position.y = -0.015;
+    rig.chest.add(bTop); rig.hips.add(bBot);
+    outfitMap.bikini.push(bTop, bBot);
+
+    function setOutfit(name) {
+      Object.entries(outfitMap).forEach(([k, list]) => list.forEach(m => { m.visible = (k === name); }));
+    }
+    setOutfit('mannequin');
+
+    // 9. 상태 관리 & UI 바인딩
+    let currentPose = 'idle';
+    let currentExpr = 'neutral';
+    let currentCamMode = 'full';
+    let isTalking = false;
+    let camLerpActive = false;
+    const camGoalPos = new THREE.Vector3(0.26, 1.18, 3.2);
+    const camGoalTarget = new THREE.Vector3(0, 0.88, 0);
+    const tmpHeadPos = new THREE.Vector3();
+    const tmpHipsPos = new THREE.Vector3();
+
+    function applyCameraPreset(mode) {
+      currentCamMode = mode;
+      scene.updateMatrixWorld(true);
+      rig.head.getWorldPosition(tmpHeadPos);
+      rig.hips.getWorldPosition(tmpHipsPos);
+      // 머리 중심 높이 오프셋
+      const faceCenter = tmpHeadPos.clone().add(new THREE.Vector3(0, 0.09, 0));
+
+      if (mode === 'face') {
+        if (currentPose === 'lie_back') {
+          camGoalTarget.copy(faceCenter);
+          camGoalPos.copy(faceCenter).add(new THREE.Vector3(0.10, 0.58, 0.30));
+        } else {
+          camGoalTarget.copy(faceCenter);
+          camGoalPos.copy(faceCenter).add(new THREE.Vector3(0.06, 0.03, 0.56));
+        }
+      } else if (mode === 'upper') {
+        const mid = tmpHipsPos.clone().lerp(faceCenter, 0.65);
+        camGoalTarget.copy(mid);
+        camGoalPos.copy(mid).add(currentPose === 'lie_back'
+          ? new THREE.Vector3(0.25, 1.15, 0.72)
+          : new THREE.Vector3(0.18, 0.14, 1.38));
+      } else {
+        const isLow = currentPose === 'sit_floor' || currentPose === 'lie_back' || currentPose === 'lie_side';
+        const isChair = currentPose === 'sit_chair';
+        camGoalTarget.set(0, isLow ? 0.30 : (isChair ? 0.64 : 0.88), 0);
+        camGoalPos.set(
+          isLow ? 0.45 : 0.26,
+          isLow ? 0.92 : (isChair ? 1.02 : 1.18),
+          isLow ? 2.55 : (isChair ? 2.65 : 3.20)
+        );
+      }
+      camLerpActive = true;
+    }
+
+    controls.addEventListener('start', () => { camLerpActive = false; });
+
+    document.querySelectorAll('.cam-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.cam-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        applyCameraPreset(btn.dataset.cam);
+      });
+    });
+
+    document.getElementById('outfit-bar').addEventListener('click', e => {
+      if (e.target.tagName !== 'BUTTON') return;
+      document.querySelectorAll('#outfit-bar button').forEach(b => b.classList.remove('active'));
+      e.target.classList.add('active');
+      setOutfit(e.target.dataset.outfit);
+    });
+
+    document.getElementById('pose-bar').addEventListener('click', e => {
+      if (e.target.tagName !== 'BUTTON') return;
+      document.querySelectorAll('#pose-bar button').forEach(b => b.classList.remove('active'));
+      e.target.classList.add('active');
+      currentPose = e.target.dataset.pose;
+      setTimeout(() => applyCameraPreset(currentCamMode), 160);
+    });
+
+    document.getElementById('expr-bar').addEventListener('click', e => {
+      const btn = e.target;
+      if (btn.tagName !== 'BUTTON') return;
+      if (btn.id === 'btn-talk') {
+        isTalking = !isTalking;
+        btn.classList.toggle('toggle-on', isTalking);
+        btn.textContent = isTalking ? '립싱크 ON' : '립싱크 OFF';
+        return;
+      }
+      document.querySelectorAll('#expr-bar button[data-expr]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentExpr = btn.dataset.expr;
+    });
+
+    document.getElementById('btn-bloom').addEventListener('click', e => {
+      bloomEnabled = !bloomEnabled;
+      if (bloomEnabled) ensureComposer();
+      e.target.classList.toggle('toggle-on', bloomEnabled);
+      e.target.textContent = bloomEnabled ? '블룸 ON' : '블룸 OFF';
+    });
+
+    document.getElementById('btn-ui').addEventListener('click', e => {
+      const hud = document.getElementById('hud');
+      const hidden = hud.classList.toggle('hidden');
+      e.target.textContent = hidden ? 'UI 보이기' : 'UI 숨김';
+    });
+
+    // 10. 표정 프리셋 테이블 (상/하 눈꺼풀, 눈썹 높이/각도, 입 열림/입꼬리, 볼터치, 시선)
+    const EXPR_TABLE = {
+      neutral:   { upL: -0.36, upR: -0.36, loL: 0.28, loR: 0.28, browY: 0.136, browZ: 0.00,  mouthOpen: 0.00, smile: 0.08, width: 1.00, blush: 0.00, lookX: 0.00, lookY: 0.00 },
+      smile:     { upL: -0.28, upR: -0.28, loL: 0.08, loR: 0.08, browY: 0.139, browZ: 0.06,  mouthOpen: 0.06, smile: 0.52, width: 1.12, blush: 0.24, lookX: 0.00, lookY: 0.00 },
+      happy:     { upL:  0.16, upR:  0.16, loL: -0.24, loR: -0.24, browY: 0.142, browZ: 0.12, mouthOpen: 0.62, smile: 0.82, width: 1.24, blush: 0.48, lookX: 0.00, lookY: 0.00 },
+      shy:       { upL: -0.14, upR: -0.14, loL: 0.14, loR: 0.14, browY: 0.139, browZ: -0.16, mouthOpen: 0.02, smile: 0.32, width: 0.88, blush: 0.72, lookX: 0.0022, lookY: -0.0012 },
+      surprised: { upL: -0.58, upR: -0.58, loL: 0.42, loR: 0.42, browY: 0.147, browZ: 0.08,  mouthOpen: 0.88, smile: -0.05, width: 0.64, blush: 0.10, lookX: 0.00, lookY: 0.00 },
+      wink:      { upL: -0.34, upR:  0.34, loL: 0.12, loR: -0.18, browY: 0.139, browZ: 0.05, mouthOpen: 0.14, smile: 0.62, width: 1.12, blush: 0.34, lookX: 0.00, lookY: 0.00 },
+      angry:     { upL: -0.18, upR: -0.18, loL: 0.10, loR: 0.10, browY: 0.130, browZ: 0.28,  mouthOpen: 0.04, smile: -0.46, width: 0.82, blush: 0.28, lookX: 0.00, lookY: 0.00 },
+      sleepy:    { upL:  0.14, upR:  0.14, loL: 0.16, loR: 0.16, browY: 0.133, browZ: -0.10, mouthOpen: 0.20, smile: -0.05, width: 0.84, blush: 0.15, lookX: 0.00, lookY: -0.0018 }
+    };
+
+    // 11. 60fps 전신 포즈 + 표정 + 립싱크 보간 루프
+    const clock = new THREE.Clock();
+    const damp = (cur, target, k) => cur + (target - cur) * k;
+    function lerpRot(obj, arr, k) {
+      obj.rotation.x = damp(obj.rotation.x, arr[0], k);
+      obj.rotation.y = damp(obj.rotation.y, arr[1], k);
+      obj.rotation.z = damp(obj.rotation.z, arr[2], k);
+    }
+
+    let nextBlink = 2.8;
+    let blinkClock = 0;
+    let curOpen = 0, curSmile = 0, curWidth = 1;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+      const k = 1 - Math.exp(-7.5 * dt);
+      const kFace = 1 - Math.exp(-14.0 * dt);
+
+      const breath = Math.sin(t * 2.1);
+
+      // 기본 스탠딩 목표 포즈
+      let hPos = [Math.sin(t * 1.05) * 0.007, 0.945 + breath * 0.004, 0];
+      let hRot = [0, 0, Math.sin(t * 1.05) * 0.014];
+      let abRot = [0, 0, 0];
+      let chRot = [breath * 0.02, 0, 0];
+      let nkRot = [0, 0, 0];
+      let hdRot = [0.02, Math.sin(t * 0.65) * 0.06, 0];
+
+      let shL = [0.04, 0, -0.14 - breath * 0.012], elL = [-0.14, 0, 0.06], wrL = [0, 0.25, 0];
+      let shR = [0.04, 0,  0.14 + breath * 0.012], elR = [-0.14, 0, -0.06], wrR = [0, -0.25, 0];
+      let hpL = [0, 0, 0.025], knL = [0.02, 0, 0], anL = [-0.02, 0, -0.025];
+      let hpR = [0, 0, -0.025], knR = [0.02, 0, 0], anR = [-0.02, 0, 0.025];
+
+      // 포즈 11종 분기
+      if (currentPose === 'wave') {
+        shR = [-0.25, 0.1, 2.38];
+        elR = [-0.15, 0, -0.52 + Math.sin(t * 7.2) * 0.34];
+        wrR = [0, -0.4, Math.sin(t * 7.2) * 0.22];
+        hdRot = [0.02, 0.08, -0.09];
+      } else if (currentPose === 'dance') {
+        const b = t * 4.4;
+        hPos = [Math.sin(b) * 0.05, 0.935 + Math.abs(Math.cos(b)) * 0.022, 0];
+        hRot = [0, Math.sin(b) * 0.22, Math.sin(b) * 0.04];
+        chRot = [0.02, -Math.sin(b) * 0.16, 0];
+        shL = [-0.55 + Math.sin(b) * 0.32, 0, -0.52]; elL = [-0.88, 0, 0.18];
+        shR = [-0.55 - Math.sin(b) * 0.32, 0,  0.52]; elR = [-0.88, 0, -0.18];
+        const kL = Math.max(0, Math.sin(b)) * 0.22;
+        const kR = Math.max(0, -Math.sin(b)) * 0.22;
+        hpL = [-kL * 0.52, 0, 0.03]; knL = [kL, 0, 0]; anL = [-kL * 0.48, 0, -0.03];
+        hpR = [-kR * 0.52, 0, -0.03]; knR = [kR, 0, 0]; anR = [-kR * 0.48, 0, 0.03];
+      } else if (currentPose === 'sit_chair') {
+        hPos = [0, 0.525 + breath * 0.002, -0.04];
+        hRot = [0, 0.08, 0];
+        chRot = [0.04 + breath * 0.015, -0.06, 0];
+        hdRot = [0.02, Math.sin(t * 0.6) * 0.05, -0.04];
+        hpL = [-1.52, 0.08, 0.03]; knL = [1.50, 0, 0]; anL = [0.04, 0, -0.03];
+        hpR = [-1.52, -0.08, -0.03]; knR = [1.50, 0, 0]; anR = [0.04, 0, 0.03];
+        shL = [-0.36, 0, -0.12]; elL = [-0.82, 0, -0.18]; wrL = [0.1, 0.3, 0];
+        shR = [-0.36, 0,  0.12]; elR = [-0.82, 0,  0.18]; wrR = [0.1, -0.3, 0];
+      } else if (currentPose === 'sit_floor') {
+        hPos = [0, 0.112, -0.04];
+        hRot = [-0.15, 0.06, 0];
+        abRot = [0.08, 0, 0];
+        chRot = [0.06 + breath * 0.015, -0.04, 0];
+        hdRot = [0.05, Math.sin(t * 0.6) * 0.06, -0.05];
+        hpL = [-2.05, 0.12, -0.14]; knL = [1.45, 0, 0]; anL = [0.75, 0, 0];
+        hpR = [-2.05, -0.12, 0.14]; knR = [1.45, 0, 0]; anR = [0.75, 0, 0];
+        // 양손 바닥 가볍게 짚기
+        shL = [0.50, 0, -0.26]; elL = [-0.10, 0, 0.04]; wrL = [0.85, 0, 0];
+        shR = [0.50, 0,  0.26]; elR = [-0.10, 0, -0.04]; wrR = [0.85, 0, 0];
+      } else if (currentPose === 'lie_back') {
+        hPos = [0, 0.102, -0.14];
+        hRot = [-1.52, 0, 0];
+        abRot = [0.05, 0, 0];
+        chRot = [0.06 + breath * 0.014, 0, 0];
+        nkRot = [0.18, 0, 0];
+        hdRot = [0.16, Math.sin(t * 0.5) * 0.07, 0.05];
+        hpL = [-0.06, 0, -0.08]; knL = [0.10, 0, 0]; anL = [0.22, 0, 0];
+        hpR = [-0.82, 0,  0.06]; knR = [1.52, 0, 0]; anR = [0.68, 0, 0];
+        shL = [-0.10, 0, -0.42]; elL = [-0.28, 0, 0.12]; wrL = [0, 0.3, 0];
+        shR = [-0.22, 0,  2.32]; elR = [-0.95, 0, -0.65]; wrR = [0, -0.2, 0];
+      } else if (currentPose === 'lie_side') {
+        hPos = [0.06, 0.145, 0];
+        hRot = [0, 0.06, -1.42];
+        abRot = [0, 0, 0.24];
+        chRot = [breath * 0.015, 0, 0.34];
+        nkRot = [0, 0, 0.28];
+        hdRot = [0.04, -0.06 + Math.sin(t * 0.55) * 0.05, 0.34];
+        // 오른팔 팔꿈치로 상체 가볍게 지지, 왼팔 골반 위 휴식
+        shR = [-0.16, 0, 1.32]; elR = [-1.25, 0, -0.45]; wrR = [0, 0, -0.2];
+        shL = [0.08, 0, -0.14]; elL = [-0.52, 0, 0.36]; wrL = [0, 0.2, 0];
+        hpL = [-0.42, 0, -0.08]; knL = [0.76, 0, 0]; anL = [0.25, 0, 0];
+        hpR = [-0.18, 0,  0.10]; knR = [0.36, 0, 0]; anR = [0.20, 0, 0];
+      } else if (currentPose === 'stretch') {
+        const s = Math.sin(t * 1.4) * 0.08;
+        hPos = [0, 0.955 + breath * 0.006, 0];
+        abRot = [-0.08, 0, 0];
+        chRot = [-0.14 + s * 0.4, 0, 0];
+        hdRot = [-0.12, 0, s];
+        shL = [-0.18, 0, -2.72 + s]; elL = [-0.26, 0, 0.14]; wrL = [0, 0, 0.2];
+        shR = [-0.18, 0,  2.72 - s]; elR = [-0.26, 0, -0.14]; wrR = [0, 0, -0.2];
+        hpL = [0.04, 0, 0.04]; knL = [0.02, 0, 0];
+        hpR = [0.04, 0, -0.04]; knR = [0.02, 0, 0];
+      } else if (currentPose === 'model') {
+        hPos = [-0.03, 0.940 + breath * 0.003, 0];
+        hRot = [0, -0.28, 0.10];
+        abRot = [0, 0.10, -0.08];
+        chRot = [-0.04, 0.18, -0.06];
+        hdRot = [0.03, 0.08, 0.09];
+        // 왼손 허리 짚기, 오른다리 살짝 앞으로
+        shL = [0.12, 0, -0.68]; elL = [-0.32, 0, 1.38]; wrL = [0, 0.4, 0.3];
+        shR = [0.05, 0,  0.16]; elR = [-0.18, 0, -0.08];
+        hpL = [0.04, 0, -0.07]; knL = [0.02, 0, 0]; anL = [-0.04, 0, -0.03];
+        hpR = [-0.20, 0.16, -0.06]; knR = [0.22, 0, 0]; anR = [0.02, 0, 0.04];
+      } else if (currentPose === 'shy') {
+        hPos = [0, 0.938 + breath * 0.003, 0];
+        hRot = [0, 0.10, Math.sin(t * 1.6) * 0.02];
+        chRot = [0.06, -0.06, 0];
+        hdRot = [0.14, -0.08, 0.12];
+        shL = [-0.42, 0, -0.06]; elL = [-0.88, 0, 0.42]; wrL = [0, 0.4, 0];
+        shR = [-0.42, 0,  0.06]; elR = [-0.88, 0, -0.42]; wrR = [0, -0.4, 0];
+        hpL = [0.02, -0.18, 0.05]; knL = [0.08, 0, 0]; anL = [-0.08, 0, -0.05];
+        hpR = [0.02,  0.18, -0.05]; knR = [0.08, 0, 0]; anR = [-0.08, 0, 0.05];
+      } else if (currentPose === 'bow') {
+        hPos = [0, 0.935, -0.04];
+        abRot = [0.18, 0, 0];
+        chRot = [0.42, 0, 0];
+        hdRot = [0.12, 0, 0];
+        shL = [-0.36, 0, 0.02]; elL = [-0.55, 0, 0.36];
+        shR = [-0.36, 0, -0.02]; elR = [-0.55, 0, -0.36];
+      }
+
+      // 스툴 부드러운 출현/숨김
+      const wantStool = currentPose === 'sit_chair';
+      const targetStoolScale = wantStool ? 1 : 0.001;
+      const ns = damp(studioStool.scale.x, targetStoolScale, k);
+      studioStool.scale.set(ns, ns, ns);
+      studioStool.visible = ns > 0.02;
+
+      // 관절 보간 적용
+      rig.hips.position.x = damp(rig.hips.position.x, hPos[0], k);
+      rig.hips.position.y = damp(rig.hips.position.y, hPos[1], k);
+      rig.hips.position.z = damp(rig.hips.position.z, hPos[2], k);
+      lerpRot(rig.hips, hRot, k);
+      lerpRot(rig.abdomen, abRot, k);
+      lerpRot(rig.chest, chRot, k);
+      lerpRot(rig.neck, nkRot, k);
+      lerpRot(rig.head, hdRot, k);
+
+      lerpRot(rig.shoulderL, shL, k); lerpRot(rig.elbowL, elL, k); lerpRot(rig.wristL, wrL, k);
+      lerpRot(rig.shoulderR, shR, k); lerpRot(rig.elbowR, elR, k); lerpRot(rig.wristR, wrR, k);
+      lerpRot(rig.hipL, hpL, k); lerpRot(rig.kneeL, knL, k); lerpRot(rig.ankleL, anL, k);
+      lerpRot(rig.hipR, hpR, k); lerpRot(rig.kneeR, knR, k); lerpRot(rig.ankleR, anR, k);
+
+      // 12. 표정 + 자동 눈 깜빡임 + 립싱크 업데이트
+      const ex = EXPR_TABLE[currentExpr] || EXPR_TABLE.neutral;
+
+      blinkClock += dt;
+      let blinkAmt = 0;
+      if (blinkClock > nextBlink) {
+        const p = (blinkClock - nextBlink) / 0.14;
+        if (p < 1) {
+          blinkAmt = Math.sin(p * Math.PI);
+        } else {
+          blinkClock = 0;
+          nextBlink = 2.6 + Math.random() * 2.8;
+        }
+      }
+
+      const blinkL = (currentExpr === 'happy') ? 0 : blinkAmt;
+      const blinkR = (currentExpr === 'happy' || currentExpr === 'wink') ? 0 : blinkAmt;
+
+      const targetUpL = THREE.MathUtils.lerp(ex.upL, 0.42, blinkL);
+      const targetUpR = THREE.MathUtils.lerp(ex.upR, 0.42, blinkR);
+      rig.face.upperLids[0].rotation.x = damp(rig.face.upperLids[0].rotation.x, targetUpL, kFace);
+      rig.face.upperLids[1].rotation.x = damp(rig.face.upperLids[1].rotation.x, targetUpR, kFace);
+      rig.face.lowerLids[0].rotation.x = damp(rig.face.lowerLids[0].rotation.x, ex.loL, kFace);
+      rig.face.lowerLids[1].rotation.x = damp(rig.face.lowerLids[1].rotation.x, ex.loR, kFace);
+
+      // 눈썹
+      rig.face.brows[0].position.y = damp(rig.face.brows[0].position.y, ex.browY, kFace);
+      rig.face.brows[1].position.y = damp(rig.face.brows[1].position.y, ex.browY, kFace);
+      rig.face.brows[0].rotation.z = damp(rig.face.brows[0].rotation.z, -ex.browZ, kFace);
+      rig.face.brows[1].rotation.z = damp(rig.face.brows[1].rotation.z,  ex.browZ, kFace);
+
+      // 시선 미세 움직임
+      const microLookX = ex.lookX + Math.sin(t * 0.9) * 0.0005;
+      rig.face.irisGroups.forEach(ig => {
+        ig.position.x = damp(ig.position.x, microLookX, kFace);
+        ig.position.y = damp(ig.position.y, ex.lookY, kFace);
+      });
+
+      // 볼터치
+      blushMat.opacity = damp(blushMat.opacity, ex.blush, k * 0.9);
+
+      // 입 & 실시간 립싱크 (TTS 연동 규격과 동일)
+      let talkPulse = 0;
+      if (isTalking) {
+        const wave = Math.sin(t * 15.5) * 0.5 + Math.sin(t * 23.0 + 1.2) * 0.3 + Math.sin(t * 7.8) * 0.2;
+        talkPulse = Math.max(0, wave * 0.55 + 0.35);
+      }
+      const targetOpen = Math.min(1, Math.max(ex.mouthOpen, talkPulse * 0.78));
+      const targetWidth = isTalking ? ex.width * (0.92 + Math.sin(t * 11.0) * 0.12) : ex.width;
+
+      curOpen = damp(curOpen, targetOpen, kFace);
+      curSmile = damp(curSmile, ex.smile, kFace);
+      curWidth = damp(curWidth, targetWidth, kFace);
+
+      const m = rig.face.mouth;
+      m.upperLip.position.y = 0.0032 + curOpen * 0.0032;
+      m.lowerLip.position.y = -0.0032 - curOpen * 0.0082;
+      m.upperLip.scale.x = curWidth;
+      m.lowerLip.scale.x = curWidth * (1 - curOpen * 0.12);
+
+      const cornerX = 0.0135 * curWidth;
+      const cornerY = curSmile * 0.0048 - curOpen * 0.0012;
+      m.cornerL.position.set(-cornerX, cornerY, 0.0018);
+      m.cornerR.position.set( cornerX, cornerY, 0.0018);
+
+      m.interior.visible = curOpen > 0.08;
+      m.interior.scale.set(1.15 * curWidth, 0.15 + curOpen * 0.82, 0.55);
+      m.interior.position.y = -curOpen * 0.0022;
+      m.teeth.visible = curOpen > 0.22 && curSmile > 0.15;
+      m.teeth.position.y = 0.0024 + curOpen * 0.0015;
+
+      // 바닥 링 미세 맥동
+      ringBounceLight.intensity = 0.82 + Math.sin(t * 2.4) * 0.1;
+
+      if (camLerpActive) {
+        const kc = 1 - Math.exp(-6.5 * dt);
+        camera.position.lerp(camGoalPos, kc);
+        controls.target.lerp(camGoalTarget, kc);
+        if (camera.position.distanceTo(camGoalPos) < 0.005) camLerpActive = false;
+      }
+
+      controls.update();
+      if (bloomEnabled && composer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      const w = window.innerWidth, h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      if (composer) composer.setSize(w, h);
+    });
+  </script>
+</body>
+</html>
