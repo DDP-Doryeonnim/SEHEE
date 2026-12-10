@@ -155,6 +155,7 @@ export class CharacterController {
     this.footLockWeight = 0;
     this.missingVrmUrls = new Set();
     this.currentVrmUrl = '';
+    this.pendingVrmUrl = '';
 
     // 쓰담쓰담(Petting) 지속 · 점진적 홍조 · 탄성 반동 · 포즈 전환 타이머
     this.petDuration = 0;
@@ -833,8 +834,18 @@ export class CharacterController {
 
   _getDefaultVrmCandidates(charSpec = this.activeCharSpec) {
     return [...new Set(
-      [charSpec?.vrmUrl, charSpec?.assets?.vrmUrl, './assets/models/SEHEE.vrm'].filter(Boolean)
+      [charSpec?.vrmUrl, charSpec?.assets?.vrmUrl, './assets/models/sehee.vrm', './assets/models/SEHEE.vrm'].filter(Boolean)
     )];
+  }
+
+  _getOutfitVrmCandidates(outfitId) {
+    const isDefaultKey = !outfitId || outfitId === 'mannequin' || outfitId === 'default';
+    if (isDefaultKey) {
+      return this._getDefaultVrmCandidates(this.activeCharSpec);
+    }
+    const spec = OUTFIT_LIST.find(o => o.id === outfitId);
+    const vrmPath = spec?.vrm || `./assets/models/sehee_${outfitId}.vrm`;
+    return [vrmPath];
   }
 
   async _loadFirstValidVrm(candidates, token) {
@@ -886,7 +897,7 @@ export class CharacterController {
     // 1순위: 현재 선택 의상 VRM -> 기본 VRM 순으로 로드 시도
     const outfitKey = this.currentOutfit;
     const outfitCandidates = (outfitKey && outfitKey !== 'mannequin' && outfitKey !== 'default')
-      ? [`./assets/models/sehee_${outfitKey}.vrm`]
+      ? this._getOutfitVrmCandidates(outfitKey)
       : [];
     const vrmCandidates = [...new Set([...outfitCandidates, ...this._getDefaultVrmCandidates(charSpec)])];
 
@@ -894,6 +905,9 @@ export class CharacterController {
     if (vrmRes.aborted) return { loadedVrm: false, loadedGlb: false };
     if (vrmRes.vrm) {
       this._attachVrmModel(vrmRes.vrm, vrmRes.url);
+      if (this.currentOutfit !== outfitKey) {
+        this._switchVrmOutfit(this.currentOutfit);
+      }
       return { loadedVrm: true, loadedGlb: false };
     }
 
@@ -1177,7 +1191,7 @@ export class CharacterController {
   }
 
   setOutfit(name) {
-    const normalized = VALID_OUTFIT_IDS.has(name) ? name : 'mannequin';
+    const normalized = (name === 'default' || !VALID_OUTFIT_IDS.has(name)) ? 'mannequin' : name;
     this.currentOutfit = normalized;
 
     if (this.isVrmActive) {
@@ -1185,60 +1199,38 @@ export class CharacterController {
       return;
     }
 
-    if (!this.outfitMap[normalized]) return;
+    const vecKey = this.outfitMap[normalized] ? normalized : 'casual';
     Object.entries(this.outfitMap).forEach(([k, list]) => {
       list.forEach(m => {
-        m.visible = (k === normalized);
+        m.visible = (k === vecKey);
       });
     });
     this.setOutfitTint(this.currentTint);
   }
 
   /**
-   * 의상별 VRM 자동 교체 (404 캐싱 + 기존 상태 승계 + 이전 VRM 안전 해제)
+   * 의상별 VRM 동적 교체 (중복 로드 방지 + 기존 상태 승계 + 이전 VRM 안전 해제 + 실패 시 현재 VRM 유지)
    */
   async _switchVrmOutfit(outfitId) {
-    const isDefaultKey = !outfitId || outfitId === 'mannequin' || outfitId === 'default';
-    const defaultCandidates = this._getDefaultVrmCandidates(this.activeCharSpec);
-
-    if (isDefaultKey) {
-      if (defaultCandidates.includes(this.currentVrmUrl)) return;
-      const token = ++this._loadToken;
-      const res = await this._loadFirstValidVrm(defaultCandidates, token);
-      if (res.aborted || !res.vrm) return;
-      this._swapAttachVrmPreservingState(res.vrm, res.url);
-      return;
-    }
-
-    const targetUrl = `./assets/models/sehee_${outfitId}.vrm`;
-    if (this.currentVrmUrl === targetUrl) return;
-
-    if (this.missingVrmUrls.has(targetUrl)) {
-      // 이미 미존재(404) 확인된 의상 VRM -> 기본 VRM이 아니면 기본 VRM으로 복원, 기본이면 그대로 유지
-      if (!defaultCandidates.includes(this.currentVrmUrl)) {
-        const token = ++this._loadToken;
-        const res = await this._loadFirstValidVrm(defaultCandidates, token);
-        if (!res.aborted && res.vrm) {
-          this._swapAttachVrmPreservingState(res.vrm, res.url);
-        }
-      }
-      return;
-    }
+    const candidates = this._getOutfitVrmCandidates(outfitId);
+    if (candidates.includes(this.currentVrmUrl)) return;
+    if (this.pendingVrmUrl && candidates.includes(this.pendingVrmUrl)) return;
 
     const token = ++this._loadToken;
-    const res = await this._loadFirstValidVrm([targetUrl], token);
-    if (res.aborted) return;
+    this.pendingVrmUrl = candidates[0] || '';
+    try {
+      const res = await this._loadFirstValidVrm(candidates, token);
+      if (res.aborted) return;
 
-    if (res.vrm) {
-      this._swapAttachVrmPreservingState(res.vrm, res.url);
-      return;
-    }
+      if (res.vrm) {
+        this._swapAttachVrmPreservingState(res.vrm, res.url);
+        return;
+      }
 
-    // 파일이 없으면 콘솔 에러 없이 기본 VRM 유지(또는 다른 의상 VRM 상태였으면 기본으로 복귀)
-    if (!defaultCandidates.includes(this.currentVrmUrl)) {
-      const fb = await this._loadFirstValidVrm(defaultCandidates, token);
-      if (!fb.aborted && fb.vrm) {
-        this._swapAttachVrmPreservingState(fb.vrm, fb.url);
+      console.warn(`[SEHEE-3D] 의상 VRM 로드 실패 (${candidates.join(', ')}): 현재 VRM 유지`);
+    } finally {
+      if (token === this._loadToken) {
+        this.pendingVrmUrl = '';
       }
     }
   }
@@ -1249,6 +1241,7 @@ export class CharacterController {
     const savedTalking = this.isTalking;
     const savedPet = this.petState ? { ...this.petState } : null;
     const savedExprWeights = { ...this.vrmExprWeights };
+    const savedLookPos = this.vrmLookTarget.position.clone();
 
     this._clearVrmModel(false);
     this._attachVrmModel(newVrm, newUrl);
@@ -1258,6 +1251,10 @@ export class CharacterController {
     this.isTalking = savedTalking;
     this.petState = savedPet;
     this.vrmExprWeights = savedExprWeights;
+    if (newVrm.lookAt) {
+      this.vrmLookTarget.position.copy(savedLookPos);
+    }
+    this.update(0.001);
   }
 
   /**

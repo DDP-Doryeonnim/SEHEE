@@ -151,11 +151,11 @@ export const CAMERA_FRAMING = {
 };
 
 export const OUTFIT_LIST = [
-  { id: 'mannequin', label: '마네킹(기본)', desc: '조각형 기본 실루엣' },
-  { id: 'casual', label: '일반 사복', desc: '화이트 탑 & 데님 룩' },
-  { id: 'dress', label: '드레스', desc: '엘레강트 미니 드레스' },
-  { id: 'sport', label: '스포츠웨어', desc: '애슬레저 피트니스 룩' },
-  { id: 'bikini', label: '수영복·비키니', desc: '썸머 리조트 스타일' }
+  { id: 'mannequin', label: '기본 의상', desc: '세희 기본 스타일', vrm: './assets/models/sehee.vrm' },
+  { id: 'casual', label: '캐주얼', desc: '편안하고 세련된 캐주얼 룩', vrm: './assets/models/sehee_casual.vrm' },
+  { id: 'dress', label: '드레스', desc: '엘레강트 드레스 룩', vrm: './assets/models/sehee_dress.vrm' },
+  { id: 'office', label: '오피스룩', desc: '단정하고 세련된 오피스 스타일', vrm: './assets/models/sehee_office.vrm' },
+  { id: 'bikini', label: '비키니', desc: '썸머 리조트 비키니 스타일', vrm: './assets/models/sehee_bikini.vrm' }
 ];
 
 export const OUTFIT_TINTS = [

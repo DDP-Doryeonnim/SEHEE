@@ -544,6 +544,12 @@ class SeheeApp {
     this.charState = storage.getCharacterState(this.activeChar.id);
 
     // 저장된 의상 먼저 반영 후 3D 캐릭터/VRM 비동기 로더 실행 (초기 부팅 시 중복 로드 방지)
+    const validOutfit = OUTFIT_LIST.some(o => o.id === this.charState.outfit)
+      ? this.charState.outfit
+      : 'mannequin';
+    if (validOutfit !== this.charState.outfit) {
+      this.charState = storage.updateCharacterState({ outfit: validOutfit });
+    }
     this.character.setOutfit(this.charState.outfit);
     this.character.setOutfitTint(this.charState.tint);
     this.character.applyCharacterSpec(this.activeChar);
@@ -1248,7 +1254,7 @@ class SeheeApp {
         this.character.setOutfitTint(t.id);
         this._renderDressroom();
         if (this.charState.outfit === 'mannequin' && t.id !== 'default') {
-          this.showToast('사복·드레스·스포츠·비키니 의상을 선택하면 틴트가 적용됩니다.');
+          this.showToast('캐주얼·드레스·오피스룩·비키니 의상을 선택하면 틴트가 적용됩니다.');
         }
       });
       tintWrap.appendChild(btn);
