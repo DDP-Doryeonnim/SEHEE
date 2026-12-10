@@ -30,13 +30,15 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-html, body {
+html, body, #app {
   position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  height: 100dvh;
-  min-height: 100lvh;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100lvh;
+  min-height: -webkit-fill-available;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -46,6 +48,12 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
   user-select: none;
   -webkit-user-select: none;
+}
+
+canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
 }
 
 .hidden { display: none !important; }
@@ -66,10 +74,13 @@ html, body {
 /* AR 후면 카메라 영상 레이어 */
 #ar-video {
   position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-height: 100lvh;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100lvh;
+  min-height: -webkit-fill-available;
   object-fit: cover;
   z-index: 0;
   opacity: 0;
@@ -78,13 +89,16 @@ html, body {
 }
 #ar-video.active { opacity: 1; }
 
-/* 3D 캔버스 풀스크린 (아이폰 Edge-to-Edge 100% 채움) */
+/* 3D 캔버스 풀스크린 (아이폰 상·하단 검은 띠 제거 · 물리 전체 화면 100% 채움) */
 #canvas-container {
   position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-height: 100lvh;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100lvh;
+  min-height: -webkit-fill-available;
   z-index: 1;
   touch-action: none;
 }
@@ -92,10 +106,13 @@ html, body {
 /* HUD 전체 래퍼 */
 #hud-layer {
   position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-height: 100lvh;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100lvh;
+  min-height: -webkit-fill-available;
   z-index: 10;
   pointer-events: none;
 }
@@ -515,7 +532,7 @@ html, body {
 .bottom-hud {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6px);
   transform: translateX(-50%);
   width: min(92vw, 540px);
   display: flex;
@@ -1135,7 +1152,7 @@ select:focus {
     max-width: calc(100vw - 76px);
   }
   .bottom-hud {
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 4px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 6px);
   }
   .pose-drawer {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 74px);

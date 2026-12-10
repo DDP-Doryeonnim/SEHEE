@@ -43,15 +43,21 @@ export class Scene3D {
     this._bindResize();
   }
 
+  _getViewportSize() {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.round(rect.width) || this.container.clientWidth || document.documentElement.clientWidth;
+    const h = Math.round(rect.height) || this.container.clientHeight || document.documentElement.clientHeight;
+    return { w: Math.max(1, w), h: Math.max(1, h) };
+  }
+
   _initScene() {
     // 1. 씬 · 경량 최적화 렌더러 · 선택적 블룸 (sample.html 동일 설정 + AR용 alpha:true)
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0f1014);
     this.scene.fog = new THREE.FogExp2(0x0f1014, 0.12);
 
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
-    const aspect = w / Math.max(1, h);
+    const { w, h } = this._getViewportSize();
+    const aspect = w / h;
 
     this.camera = new THREE.PerspectiveCamera(34, aspect, 0.05, 35);
     const initFrame = this._computeFullFraming('idle', false, aspect);
@@ -95,8 +101,7 @@ export class Scene3D {
 
   _ensureComposer() {
     if (this.composer) return;
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    const { w, h } = this._getViewportSize();
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
@@ -668,9 +673,8 @@ export class Scene3D {
 
   _bindResize() {
     this._onResize = () => {
-      const w = this.container.clientWidth || window.innerWidth;
-      const h = this.container.clientHeight || window.innerHeight;
-      this.camera.aspect = w / Math.max(1, h);
+      const { w, h } = this._getViewportSize();
+      this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
       if (this.composer) {
@@ -681,6 +685,11 @@ export class Scene3D {
       }
     };
     window.addEventListener('resize', this._onResize);
+    window.addEventListener('orientationchange', this._onResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(() => this._onResize());
+      this._resizeObserver.observe(this.container);
+    }
   }
 
   /**
