@@ -13,7 +13,11 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { OUTFIT_LIST, OUTFIT_TINTS, VALID_POSES, VALID_EXPRS } from './config.js';
 
-const damp = (cur, target, k) => cur + (target - cur) * k;
+const damp = (cur, target, k) => {
+  const c = Number.isFinite(cur) ? cur : 0;
+  const tgt = Number.isFinite(target) ? target : c;
+  return c + (tgt - c) * k;
+};
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const easeInOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
 
@@ -156,6 +160,15 @@ export class CharacterController {
     this.missingVrmUrls = new Set();
     this.currentVrmUrl = '';
     this.pendingVrmUrl = '';
+    this._lastTime = 0;
+    this.vrmBufferCache = new Map();
+    this.vrmBufferInFlight = new Map();
+    this.vrmEntryCache = new Map();
+    this.vrmEntryInFlight = new Map();
+    const isTouchDevice = typeof window !== 'undefined' && (('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0);
+    this.maxCachedVrmEntries = isTouchDevice ? 3 : 5;
+    this._cachedCharId = null;
+    this._preloadToken = 0;
 
     // 쓰담쓰담(Petting) 지속 · 점진적 홍조 · 탄성 반동 · 포즈 전환 타이머
     this.petDuration = 0;
@@ -848,31 +861,183 @@ export class CharacterController {
     return [vrmPath];
   }
 
+  _disposeAllCachedVrms() {
+    this._preloadToken++;
+    for (const entry of this.vrmEntryCache.values()) {
+      if (entry?.vrm?.scene) {
+        if (entry.vrm.lookAt) entry.vrm.lookAt.target = null;
+        this.containerRoot.remove(entry.vrm.scene);
+        try { VRMUtils.deepDispose(entry.vrm.scene); } catch {}
+      }
+    }
+    this.vrmEntryCache.clear();
+    this.vrmBufferCache.clear();
+    this.vrmBufferInFlight.clear();
+    this.vrmEntryInFlight.clear();
+  }
+
+  _touchVrmEntryLru(url, entry) {
+    if (this.vrmEntryCache.has(url)) {
+      this.vrmEntryCache.delete(url);
+    }
+    this.vrmEntryCache.set(url, entry);
+
+    while (this.vrmEntryCache.size > this.maxCachedVrmEntries) {
+      let evictKey = null;
+      for (const k of this.vrmEntryCache.keys()) {
+        if (k !== this.currentVrmUrl && k !== this.pendingVrmUrl) {
+          evictKey = k;
+          break;
+        }
+      }
+      if (!evictKey) break;
+      const evicted = this.vrmEntryCache.get(evictKey);
+      this.vrmEntryCache.delete(evictKey);
+      if (evicted?.vrm?.scene) {
+        if (evicted.vrm.lookAt) evicted.vrm.lookAt.target = null;
+        this.containerRoot.remove(evicted.vrm.scene);
+        try { VRMUtils.deepDispose(evicted.vrm.scene); } catch {}
+      }
+    }
+  }
+
+  async _fetchVrmBuffer(url) {
+    if (!url || this.missingVrmUrls.has(url)) return null;
+    if (this.vrmBufferCache.has(url)) return this.vrmBufferCache.get(url);
+    if (this.vrmBufferInFlight.has(url)) return this.vrmBufferInFlight.get(url);
+
+    const p = (async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          if (res.status === 404) this.missingVrmUrls.add(url);
+          return null;
+        }
+        const buf = await res.arrayBuffer();
+        if (buf && buf.byteLength > 0) {
+          this.vrmBufferCache.set(url, buf);
+          while (this.vrmBufferCache.size > 6) {
+            const firstKey = this.vrmBufferCache.keys().next().value;
+            if (!firstKey || firstKey === url) break;
+            this.vrmBufferCache.delete(firstKey);
+          }
+          return buf;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        this.vrmBufferInFlight.delete(url);
+      }
+    })();
+
+    this.vrmBufferInFlight.set(url, p);
+    return p;
+  }
+
+  async _getOrParseVrmEntry(url) {
+    if (!url || this.missingVrmUrls.has(url)) return null;
+    if (this.vrmEntryCache.has(url)) {
+      const cached = this.vrmEntryCache.get(url);
+      this._touchVrmEntryLru(url, cached);
+      return cached;
+    }
+    if (this.vrmEntryInFlight.has(url)) {
+      return this.vrmEntryInFlight.get(url);
+    }
+
+    const p = (async () => {
+      try {
+        let vrm = null;
+        const buf = await this._fetchVrmBuffer(url);
+        if (buf) {
+          const slashIdx = url.lastIndexOf('/');
+          const resourcePath = slashIdx >= 0 ? url.slice(0, slashIdx + 1) : './';
+          const gltf = await this.gltfLoader.parseAsync(buf, resourcePath);
+          vrm = gltf?.userData?.vrm || null;
+        } else if (!this.missingVrmUrls.has(url) && typeof window !== 'undefined' && window.location?.protocol === 'file:') {
+          // file:// 등 fetch ArrayBuffer 불가 환경 안전 폴백
+          const gltf = await this.gltfLoader.loadAsync(url);
+          vrm = gltf?.userData?.vrm || null;
+        } else {
+          return null;
+        }
+
+        if (!vrm) {
+          this.missingVrmUrls.add(url);
+          return null;
+        }
+
+        const entry = this._prepareVrmEntry(vrm, url);
+        this._touchVrmEntryLru(url, entry);
+        return entry;
+      } catch {
+        this.missingVrmUrls.add(url);
+        return null;
+      } finally {
+        this.vrmEntryInFlight.delete(url);
+      }
+    })();
+
+    this.vrmEntryInFlight.set(url, p);
+    return p;
+  }
+
   async _loadFirstValidVrm(candidates, token) {
     for (const url of candidates) {
       if (!url || this.missingVrmUrls.has(url)) continue;
-      try {
-        const probe = await fetch(url, { method: 'HEAD' }).catch(() => null);
-        if (token !== this._loadToken) return { aborted: true };
-        if (probe && !probe.ok) {
-          if (probe.status === 404) this.missingVrmUrls.add(url);
-          continue;
-        }
-        const gltf = await this.gltfLoader.loadAsync(url);
-        if (token !== this._loadToken) {
-          if (gltf?.userData?.vrm?.scene) {
-            try { VRMUtils.deepDispose(gltf.userData.vrm.scene); } catch {}
-          }
-          return { aborted: true };
-        }
-        const vrm = gltf?.userData?.vrm;
-        if (vrm) return { vrm, url };
-        this.missingVrmUrls.add(url);
-      } catch {
-        this.missingVrmUrls.add(url);
+      const entry = await this._getOrParseVrmEntry(url);
+      if (token !== this._loadToken) return { aborted: true };
+      if (entry?.vrm) {
+        return { entry, vrm: entry.vrm, url };
       }
     }
-    return { vrm: null, url: '' };
+    return { entry: null, vrm: null, url: '' };
+  }
+
+  async _preloadOutfitVrmsInBackground(charSpec, preloadToken) {
+    const waitMs = ms => new Promise(r => setTimeout(r, ms));
+    await waitMs(550);
+    if (preloadToken !== this._preloadToken) return;
+
+    const allCandidates = [];
+    for (const outfit of OUTFIT_LIST) {
+      for (const u of this._getOutfitVrmCandidates(outfit.id)) {
+        if (u && !allCandidates.includes(u)) allCandidates.push(u);
+      }
+    }
+    // 기본 폴백 URL도 마지막에 포함
+    for (const u of this._getDefaultVrmCandidates(charSpec)) {
+      if (u && !allCandidates.includes(u)) allCandidates.push(u);
+    }
+
+    // 1단계: 네트워크 대기 0ms를 위해 모든 의상 VRM 바이너리 순차 프리페치
+    for (const url of allCandidates) {
+      if (preloadToken !== this._preloadToken) return;
+      if (url === this.currentVrmUrl || this.missingVrmUrls.has(url) || this.vrmBufferCache.has(url)) continue;
+      while (this.pendingVrmUrl && preloadToken === this._preloadToken) {
+        await waitMs(120);
+      }
+      if (preloadToken !== this._preloadToken) return;
+      await this._fetchVrmBuffer(url);
+      await waitMs(90);
+    }
+
+    // 2단계: 여유 메모리 디바이스(데스크톱 등)에서는 파싱·텍스처 디코딩까지 백그라운드 선처리
+    const canPreParse = this.maxCachedVrmEntries >= 5 && ((navigator?.deviceMemory || 8) >= 4);
+    if (!canPreParse) return;
+
+    for (const url of allCandidates) {
+      if (preloadToken !== this._preloadToken) return;
+      if (url === this.currentVrmUrl || this.missingVrmUrls.has(url) || this.vrmEntryCache.has(url)) continue;
+      if (this.vrmEntryCache.size >= this.maxCachedVrmEntries) break;
+      while (this.pendingVrmUrl && preloadToken === this._preloadToken) {
+        await waitMs(160);
+      }
+      if (preloadToken !== this._preloadToken) return;
+      await this._getOrParseVrmEntry(url);
+      await waitMs(280);
+    }
   }
 
   /**
@@ -880,6 +1045,11 @@ export class CharacterController {
    */
   async applyCharacterSpec(charSpec) {
     const token = ++this._loadToken;
+    const nextCharId = charSpec?.id || 'default';
+    if (this._cachedCharId && this._cachedCharId !== nextCharId) {
+      this._disposeAllCachedVrms();
+    }
+    this._cachedCharId = nextCharId;
     this.activeCharSpec = charSpec;
 
     // 벡터 마네킹(드라이버 겸 폴백)의 캐릭터별 외형 톤 반영
@@ -903,8 +1073,10 @@ export class CharacterController {
 
     const vrmRes = await this._loadFirstValidVrm(vrmCandidates, token);
     if (vrmRes.aborted) return { loadedVrm: false, loadedGlb: false };
-    if (vrmRes.vrm) {
-      this._attachVrmModel(vrmRes.vrm, vrmRes.url);
+    if (vrmRes.entry || vrmRes.vrm) {
+      const entry = vrmRes.entry || this._prepareVrmEntry(vrmRes.vrm, vrmRes.url);
+      this._attachVrmEntry(entry);
+      this._preloadOutfitVrmsInBackground(charSpec, ++this._preloadToken);
       if (this.currentOutfit !== outfitKey) {
         this._switchVrmOutfit(this.currentOutfit);
       }
@@ -944,17 +1116,23 @@ export class CharacterController {
     }
   }
 
-  _clearVrmModel(showFallback = true) {
+  _clearVrmModel(showFallback = true, forceDispose = false) {
     if (this.vrm) {
       if (this.vrmLookTarget.parent) {
         this.vrmLookTarget.parent.remove(this.vrmLookTarget);
       }
+      if (this.vrm.lookAt) {
+        this.vrm.lookAt.target = null;
+      }
       if (this.vrm.scene) {
         this.containerRoot.remove(this.vrm.scene);
-        try {
-          VRMUtils.deepDispose(this.vrm.scene);
-        } catch {
-          // 일부 리소스 해제 예외 무시
+        const keepInCache = !forceDispose && this.currentVrmUrl && this.vrmEntryCache.has(this.currentVrmUrl);
+        if (!keepInCache) {
+          try {
+            VRMUtils.deepDispose(this.vrm.scene);
+          } catch {
+            // 일부 리소스 해제 예외 무시
+          }
         }
       }
     }
@@ -972,8 +1150,8 @@ export class CharacterController {
     }
   }
 
-  _attachVrmModel(vrm, sourceUrl = '') {
-    // VRM 0.x(-Z 정면)와 VRM 1.0(+Z 정면) 모두 정면 +Z를 보도록 정규화
+  _prepareVrmEntry(vrm, sourceUrl = '') {
+    // VRM 0.x(-Z 정면)와 VRM 1.0(+Z 정면) 모두 정면 +Z를 보도록 최초 1회 정규화
     VRMUtils.rotateVRM0(vrm);
 
     const isVrm0 = vrm.meta?.metaVersion === '0';
@@ -1008,7 +1186,6 @@ export class CharacterController {
 
     vrm.scene.scale.setScalar(1);
     vrm.scene.position.set(0, 0, 0);
-    this.containerRoot.add(vrm.scene);
     vrm.update(0);
     vrm.scene.updateMatrixWorld(true);
 
@@ -1027,14 +1204,18 @@ export class CharacterController {
       });
     }
 
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+    const pC = new THREE.Vector3();
+
     // 바운딩 박스 기준 신장 정규화 (~1.68m) 및 발바닥 y=0 접지 보정
     let box = new THREE.Box3().setFromObject(vrm.scene);
     let rawHeight = box.max.y - box.min.y;
     if (!Number.isFinite(rawHeight) || rawHeight < 0.4 || rawHeight > 4.5) {
       if (bones.head && (bones.leftFoot || bones.rightFoot)) {
-        bones.head.getWorldPosition(this._vTmp1);
-        (bones.leftFoot || bones.rightFoot).getWorldPosition(this._vTmp2);
-        rawHeight = Math.max(0.8, (this._vTmp1.y + 0.16) - (this._vTmp2.y - 0.06));
+        bones.head.getWorldPosition(pA);
+        (bones.leftFoot || bones.rightFoot).getWorldPosition(pB);
+        rawHeight = Math.max(0.8, (pA.y + 0.16) - (pB.y - 0.06));
       } else {
         rawHeight = 1.68;
       }
@@ -1045,58 +1226,97 @@ export class CharacterController {
     vrm.scene.updateMatrixWorld(true);
 
     box = new THREE.Box3().setFromObject(vrm.scene);
+    let baseGroundY = 0;
     if (Number.isFinite(box.min.y)) {
-      vrm.scene.position.y -= box.min.y;
+      baseGroundY = -box.min.y;
     } else if (bones.leftFoot || bones.rightFoot) {
-      (bones.leftFoot || bones.rightFoot).getWorldPosition(this._vTmp2);
-      vrm.scene.position.y -= (this._vTmp2.y - 0.06);
+      (bones.leftFoot || bones.rightFoot).getWorldPosition(pB);
+      baseGroundY = -(pB.y - 0.06);
     }
+    vrm.scene.position.y = baseGroundY;
     vrm.scene.updateMatrixWorld(true);
 
     // 서기 기본 시점의 다리 길이 & 양발 월드 기준 좌표 캐싱 (Foot Lock 2-Bone IK용)
+    let legLenL = { thigh: 0.40, shin: 0.39 };
+    const restFootWorldL = new THREE.Vector3(-0.088, 0.06, 0);
     if (bones.leftUpperLeg && bones.leftLowerLeg && bones.leftFoot) {
-      bones.leftUpperLeg.getWorldPosition(this._vTmp1);
-      bones.leftLowerLeg.getWorldPosition(this._vTmp2);
-      bones.leftFoot.getWorldPosition(this._vTmp3);
-      this.vrmLegLenL = {
-        thigh: Math.max(0.18, this._vTmp1.distanceTo(this._vTmp2)),
-        shin: Math.max(0.18, this._vTmp2.distanceTo(this._vTmp3))
+      bones.leftUpperLeg.getWorldPosition(pA);
+      bones.leftLowerLeg.getWorldPosition(pB);
+      bones.leftFoot.getWorldPosition(pC);
+      legLenL = {
+        thigh: Math.max(0.18, pA.distanceTo(pB)),
+        shin: Math.max(0.18, pB.distanceTo(pC))
       };
-      this.vrmRestFootWorldL.copy(this._vTmp3);
+      restFootWorldL.copy(pC);
     }
+    let legLenR = { thigh: 0.40, shin: 0.39 };
+    const restFootWorldR = new THREE.Vector3(0.088, 0.06, 0);
     if (bones.rightUpperLeg && bones.rightLowerLeg && bones.rightFoot) {
-      bones.rightUpperLeg.getWorldPosition(this._vTmp1);
-      bones.rightLowerLeg.getWorldPosition(this._vTmp2);
-      bones.rightFoot.getWorldPosition(this._vTmp3);
-      this.vrmLegLenR = {
-        thigh: Math.max(0.18, this._vTmp1.distanceTo(this._vTmp2)),
-        shin: Math.max(0.18, this._vTmp2.distanceTo(this._vTmp3))
+      bones.rightUpperLeg.getWorldPosition(pA);
+      bones.rightLowerLeg.getWorldPosition(pB);
+      bones.rightFoot.getWorldPosition(pC);
+      legLenR = {
+        thigh: Math.max(0.18, pA.distanceTo(pB)),
+        shin: Math.max(0.18, pB.distanceTo(pC))
       };
-      this.vrmRestFootWorldR.copy(this._vTmp3);
+      restFootWorldR.copy(pC);
     }
 
-    // T-포즈 -> 자연스러운 팔 내림 기본 쿼터니언 (isVrm0 축 부호 반영)
-    // driver 좌(-X)=L -> VRM right*, driver 우(+X)=R -> VRM left*
-    this._qArmDownLeft.setFromEuler(new THREE.Euler(0, 0, (-Math.PI / 2) * axisSign, 'XYZ'));
-    this._qArmDownRight.setFromEuler(new THREE.Euler(0, 0, (Math.PI / 2) * axisSign, 'XYZ'));
+    const qArmDownLeft = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, (-Math.PI / 2) * axisSign, 'XYZ'));
+    const qArmDownRight = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, (Math.PI / 2) * axisSign, 'XYZ'));
+    const restHipsPos = bones.hips
+      ? bones.hips.position.clone()
+      : new THREE.Vector3(0, 0.945 / normScale, 0);
+
+    return {
+      vrm,
+      url: sourceUrl || '',
+      normScale,
+      isVrm0,
+      axisSign,
+      baseGroundY,
+      restHipsPos,
+      bones,
+      legLenL,
+      legLenR,
+      restFootWorldL,
+      restFootWorldR,
+      qArmDownLeft,
+      qArmDownRight,
+      blushExprNames,
+      blushMorphs
+    };
+  }
+
+  _attachVrmEntry(entry) {
+    const vrm = entry.vrm;
+    vrm.scene.scale.setScalar(entry.normScale);
+    vrm.scene.position.set(0, entry.baseGroundY, 0);
+    vrm.scene.visible = true;
+    this.containerRoot.add(vrm.scene);
 
     this.vrm = vrm;
     this.vrmRoot = vrm.scene;
-    this.vrmBones = bones;
-    this.vrmScale = normScale;
-    this.vrmIsVrm0 = isVrm0;
-    this.vrmAxisSign = axisSign;
-    this.vrmBaseGroundY = vrm.scene.position.y;
+    this.vrmBones = entry.bones;
+    this.vrmScale = entry.normScale;
+    this.vrmIsVrm0 = entry.isVrm0;
+    this.vrmAxisSign = entry.axisSign;
+    this.vrmBaseGroundY = entry.baseGroundY;
     this.vrmGroundLiftY = 0;
     this.vrmExprWeights = {};
-    this.vrmBlushExprNames = blushExprNames;
-    this.vrmBlushMorphs = blushMorphs;
-    this.currentVrmUrl = sourceUrl || '';
+    this.vrmBlushExprNames = entry.blushExprNames;
+    this.vrmBlushMorphs = entry.blushMorphs;
+    this.currentVrmUrl = entry.url || '';
+    this.vrmLegLenL = entry.legLenL;
+    this.vrmLegLenR = entry.legLenR;
+    this.vrmRestFootWorldL.copy(entry.restFootWorldL);
+    this.vrmRestFootWorldR.copy(entry.restFootWorldR);
+    this.vrmRestHipsPos.copy(entry.restHipsPos);
+    this._qArmDownLeft.copy(entry.qArmDownLeft);
+    this._qArmDownRight.copy(entry.qArmDownRight);
 
-    if (bones.hips) {
-      this.vrmRestHipsPos.copy(bones.hips.position);
-    } else {
-      this.vrmRestHipsPos.set(0, 0.945 / normScale, 0);
+    if (entry.url) {
+      this._touchVrmEntryLru(entry.url, entry);
     }
 
     if (vrm.lookAt) {
@@ -1105,10 +1325,25 @@ export class CharacterController {
       vrm.lookAt.target = this.vrmLookTarget;
     }
 
+    if (entry.vrm.springBoneManager?.reset) {
+      try { entry.vrm.springBoneManager.reset(); } catch {}
+    }
+    if (!this.petState && entry.blushMorphs?.length) {
+      entry.blushMorphs.forEach(m => { m.influences[m.index] = 0; });
+    }
+
     // 벡터 마네킹은 18관절 드라이버 리그로 계속 구동하고 시각 메시만 숨김
     this.vectorRoot.visible = false;
     this.isVrmActive = true;
     this.isGlbActive = false;
+  }
+
+  _attachVrmModel(vrm, sourceUrl = '') {
+    const entry = this._prepareVrmEntry(vrm, sourceUrl);
+    if (sourceUrl) {
+      this._touchVrmEntryLru(sourceUrl, entry);
+    }
+    this._attachVrmEntry(entry);
   }
 
   _clearGlbModel(showFallback = true) {
@@ -1222,8 +1457,9 @@ export class CharacterController {
       const res = await this._loadFirstValidVrm(candidates, token);
       if (res.aborted) return;
 
-      if (res.vrm) {
-        this._swapAttachVrmPreservingState(res.vrm, res.url);
+      if (res.entry || res.vrm) {
+        const entry = res.entry || this._prepareVrmEntry(res.vrm, res.url);
+        this._swapAttachVrmPreservingState(entry);
         return;
       }
 
@@ -1235,26 +1471,32 @@ export class CharacterController {
     }
   }
 
-  _swapAttachVrmPreservingState(newVrm, newUrl) {
+  _swapAttachVrmPreservingState(entry) {
+    const newVrm = entry.vrm;
     const savedPose = this.currentPose;
     const savedExpr = this.currentExpr;
     const savedTalking = this.isTalking;
     const savedPet = this.petState ? { ...this.petState } : null;
     const savedExprWeights = { ...this.vrmExprWeights };
     const savedLookPos = this.vrmLookTarget.position.clone();
+    const savedGroundLiftY = this.vrmGroundLiftY;
 
-    this._clearVrmModel(false);
-    this._attachVrmModel(newVrm, newUrl);
+    this._clearVrmModel(false, false);
+    this._attachVrmEntry(entry);
 
     this.currentPose = savedPose;
     this.currentExpr = savedExpr;
     this.isTalking = savedTalking;
     this.petState = savedPet;
     this.vrmExprWeights = savedExprWeights;
+    this.vrmGroundLiftY = savedGroundLiftY;
     if (newVrm.lookAt) {
       this.vrmLookTarget.position.copy(savedLookPos);
     }
-    this.update(0.001);
+    this.update(0.001, this._lastTime);
+    if (newVrm.springBoneManager?.reset) {
+      try { newVrm.springBoneManager.reset(); } catch {}
+    }
   }
 
   /**
@@ -1602,7 +1844,11 @@ export class CharacterController {
    * 60fps 전신 포즈 + 표정 + 눈 깜빡임 + 실시간 립싱크 업데이트
    * (sample.html 11~12번 보간 루프 100% 보존)
    */
-  update(dt, t) {
+  update(dt, t = this._lastTime) {
+    dt = (Number.isFinite(dt) && dt > 0) ? Math.min(dt, 0.1) : 0.016;
+    t = Number.isFinite(t) ? t : (this._lastTime || 0);
+    this._lastTime = t;
+
     const k = 1 - Math.exp(-7.5 * dt);
     const kFace = 1 - Math.exp(-14.0 * dt);
 
