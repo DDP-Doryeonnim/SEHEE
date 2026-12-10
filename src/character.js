@@ -861,14 +861,22 @@ export class CharacterController {
     return [vrmPath];
   }
 
+  _disposeVrmScene(vrm) {
+    if (!vrm?.scene) return;
+    if (vrm.lookAt) vrm.lookAt.target = null;
+    this.containerRoot.remove(vrm.scene);
+    try {
+      VRMUtils.deepDispose(vrm.scene);
+    } catch {
+      // 일부 리소스 해제 예외 무시
+    }
+    this.scene3d?.renderer?.renderLists?.dispose?.();
+  }
+
   _disposeAllCachedVrms() {
     this._preloadToken++;
     for (const entry of this.vrmEntryCache.values()) {
-      if (entry?.vrm?.scene) {
-        if (entry.vrm.lookAt) entry.vrm.lookAt.target = null;
-        this.containerRoot.remove(entry.vrm.scene);
-        try { VRMUtils.deepDispose(entry.vrm.scene); } catch {}
-      }
+      this._disposeVrmScene(entry?.vrm);
     }
     this.vrmEntryCache.clear();
     this.vrmBufferCache.clear();
@@ -893,11 +901,17 @@ export class CharacterController {
       if (!evictKey) break;
       const evicted = this.vrmEntryCache.get(evictKey);
       this.vrmEntryCache.delete(evictKey);
-      if (evicted?.vrm?.scene) {
-        if (evicted.vrm.lookAt) evicted.vrm.lookAt.target = null;
-        this.containerRoot.remove(evicted.vrm.scene);
-        try { VRMUtils.deepDispose(evicted.vrm.scene); } catch {}
-      }
+      this._disposeVrmScene(evicted?.vrm);
+    }
+  }
+
+  _storeVrmBufferCache(url, buf) {
+    if (!buf || buf.byteLength <= 0) return;
+    this.vrmBufferCache.set(url, buf);
+    while (this.vrmBufferCache.size > 6) {
+      const firstKey = this.vrmBufferCache.keys().next().value;
+      if (!firstKey || firstKey === url) break;
+      this.vrmBufferCache.delete(firstKey);
     }
   }
 
@@ -908,19 +922,41 @@ export class CharacterController {
 
     const p = (async () => {
       try {
+        // 1) Cache API 조회 (네트워크 재다운로드 차단)
+        let vrmCache = null;
+        if (typeof window !== 'undefined' && 'caches' in window) {
+          vrmCache = await window.caches.open('sehee-vrm-cache-v1').catch(() => null);
+          if (vrmCache) {
+            const cachedRes = await vrmCache.match(url).catch(() => null);
+            if (cachedRes && cachedRes.ok) {
+              const cachedBuf = await cachedRes.arrayBuffer().catch(() => null);
+              if (cachedBuf && cachedBuf.byteLength > 0) {
+                this._storeVrmBufferCache(url, cachedBuf);
+                return cachedBuf;
+              }
+            }
+          }
+        }
+
+        // 2) 캐시 미스 시 네트워크 fetch + response.clone() 비동기 저장 (QuotaExceededError 무시)
         const res = await fetch(url);
         if (!res.ok) {
           if (res.status === 404) this.missingVrmUrls.add(url);
           return null;
         }
+
+        if (vrmCache) {
+          try {
+            const cloned = res.clone();
+            await vrmCache.put(url, cloned).catch(() => {});
+          } catch {
+            // iOS 용량 부족(QuotaExceededError) 등 캐시 저장 실패 시 조용히 무시하고 메모리 로드 진행
+          }
+        }
+
         const buf = await res.arrayBuffer();
         if (buf && buf.byteLength > 0) {
-          this.vrmBufferCache.set(url, buf);
-          while (this.vrmBufferCache.size > 6) {
-            const firstKey = this.vrmBufferCache.keys().next().value;
-            if (!firstKey || firstKey === url) break;
-            this.vrmBufferCache.delete(firstKey);
-          }
+          this._storeVrmBufferCache(url, buf);
           return buf;
         }
         return null;
@@ -1134,6 +1170,7 @@ export class CharacterController {
             // 일부 리소스 해제 예외 무시
           }
         }
+        this.scene3d?.renderer?.renderLists?.dispose?.();
       }
     }
     this.vrm = null;
@@ -1493,7 +1530,7 @@ export class CharacterController {
     if (newVrm.lookAt) {
       this.vrmLookTarget.position.copy(savedLookPos);
     }
-    this.update(0.001, this._lastTime);
+    this.update(0.016, this._lastTime);
     if (newVrm.springBoneManager?.reset) {
       try { newVrm.springBoneManager.reset(); } catch {}
     }
@@ -1845,7 +1882,8 @@ export class CharacterController {
    * (sample.html 11~12번 보간 루프 100% 보존)
    */
   update(dt, t = this._lastTime) {
-    dt = (Number.isFinite(dt) && dt > 0) ? Math.min(dt, 0.1) : 0.016;
+    const safeDt = Number.isFinite(dt) ? Math.min(Math.max(dt, 0), 0.05) : 0.016;
+    dt = safeDt;
     t = Number.isFinite(t) ? t : (this._lastTime || 0);
     this._lastTime = t;
 
@@ -2805,8 +2843,9 @@ export class CharacterController {
       }
     }
 
-    // 9) VRM 휴머노이드 · 표정 · SpringBone(머리카락/의상 물리) 최종 갱신
-    vrm.update(dt);
+    // 9) VRM 휴머노이드 · 표정 · SpringBone(머리카락/의상 물리) 최종 갱신 (dt 스파이크 클램핑)
+    const safeDt = Math.min(Math.max(Number.isFinite(dt) ? dt : 0, 0), 0.05);
+    vrm.update(safeDt);
 
     // 10) 저자세 다리·발 바닥 파묻힘 방지 (minWorldY >= 0.025m 클램프, 비진동 기준점 계산)
     vrm.scene.updateMatrixWorld(true);

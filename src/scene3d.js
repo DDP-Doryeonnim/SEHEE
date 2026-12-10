@@ -36,11 +36,16 @@ export class Scene3D {
 
     this.clock = new THREE.Clock();
     this._rafId = null;
+    this._contextLost = false;
+    this._onFrame = null;
+    this._lastFrameMs = performance.now();
+    this._elapsedSec = 0;
 
     this._initScene();
     this._initLights();
     this._initStage();
     this._bindResize();
+    this._bindLifecycleEvents();
   }
 
   _getViewportSize() {
@@ -79,8 +84,8 @@ export class Scene3D {
       alpha: true,
       powerPreference: 'high-performance'
     });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h, false);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setClearColor(0x0f1014, 1);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.04;
@@ -762,10 +767,15 @@ export class Scene3D {
   _bindResize() {
     this._onResize = () => {
       const { w, h } = this._getViewportSize();
+      const pr = Math.min(window.devicePixelRatio || 1, 2);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(pr);
       this.renderer.setSize(w, h, false);
       if (this.composer) {
+        if (typeof this.composer.setPixelRatio === 'function') {
+          this.composer.setPixelRatio(pr);
+        }
         this.composer.setSize(w, h);
       }
       if (this.onViewportResize) {
@@ -780,22 +790,75 @@ export class Scene3D {
     }
   }
 
+  _bindLifecycleEvents() {
+    const dom = this.renderer?.domElement;
+    if (dom) {
+      dom.addEventListener('webglcontextlost', e => {
+        e.preventDefault();
+        this._contextLost = true;
+        if (this._rafId != null) {
+          cancelAnimationFrame(this._rafId);
+          this._rafId = null;
+        }
+      });
+
+      dom.addEventListener('webglcontextrestored', () => {
+        this._contextLost = false;
+        this.renderer.resetState?.();
+        this.renderer.renderLists?.dispose?.();
+        if (this._onResize) this._onResize();
+        this._lastFrameMs = performance.now();
+        if (!document.hidden && this._onFrame && this._rafId == null) {
+          this._scheduleNextFrame();
+        }
+      });
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (this._rafId != null) {
+          cancelAnimationFrame(this._rafId);
+          this._rafId = null;
+        }
+      } else {
+        this._lastFrameMs = performance.now();
+        if (!this._contextLost && this._onFrame && this._rafId == null) {
+          this._scheduleNextFrame();
+        }
+      }
+    });
+  }
+
+  _scheduleNextFrame() {
+    if (this._contextLost || document.hidden || !this._runLoopTick) return;
+    this._rafId = requestAnimationFrame(this._runLoopTick);
+  }
+
   /**
    * 60fps 메인 애니메이션 루프 시작
    */
   startLoop(onFrame) {
-    const loop = () => {
-      this._rafId = requestAnimationFrame(loop);
-      const dt = Math.min(this.clock.getDelta(), 0.05);
-      const t = this.clock.elapsedTime;
+    this._onFrame = onFrame;
+    this._lastFrameMs = performance.now();
 
-      if (onFrame) onFrame(dt, t);
+    this._runLoopTick = () => {
+      this._rafId = null;
+      if (this._contextLost || document.hidden) return;
+
+      const now = performance.now();
+      const rawDt = (now - this._lastFrameMs) * 0.001;
+      this._lastFrameMs = now;
+      const safeDt = Math.min(Math.max(rawDt, 0), 0.05);
+      this._elapsedSec += safeDt;
+      const t = this._elapsedSec;
+
+      if (this._onFrame) this._onFrame(safeDt, t);
 
       // 바닥 링 미세 맥동
       this.ringBounceLight.intensity = this.ringBounceBase + Math.sin(t * 2.4) * 0.1;
 
       if (this.camLerpActive) {
-        const kc = 1 - Math.exp(-6.5 * dt);
+        const kc = 1 - Math.exp(-6.5 * safeDt);
         this.camera.position.lerp(this.camGoalPos, kc);
         this.controls.target.lerp(this.camGoalTarget, kc);
         if (this.camera.position.distanceTo(this.camGoalPos) < 0.005) {
@@ -811,7 +874,12 @@ export class Scene3D {
       } else {
         this.renderer.render(this.scene, this.camera);
       }
+
+      this._scheduleNextFrame();
     };
-    loop();
+
+    if (!document.hidden && !this._contextLost) {
+      this._runLoopTick();
+    }
   }
 }

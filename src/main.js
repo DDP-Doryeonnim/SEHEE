@@ -73,7 +73,8 @@ class SeheeApp {
 
     // 60fps 메인 루프 가동 (침묵 대기 원칙: 부팅 시 선제 발화·자동 인사 자막 출력 없음)
     this.scene3d.startLoop((dt, t) => {
-      this.character.update(dt, t);
+      const safeDt = Math.min(Math.max(Number.isFinite(dt) ? dt : 0, 0), 0.05);
+      this.character.update(safeDt, t);
     });
   }
 
