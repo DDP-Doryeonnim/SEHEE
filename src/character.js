@@ -21,17 +21,27 @@ function lerpRot(obj, arr, k) {
 }
 
 /**
- * sample.html 표정 프리셋 8종 테이블 100% 보존
+ * sample.html 표정 프리셋 8종 + 확장 감정 표현 8종 (총 16종, 선형 보간 지원)
  */
 export const EXPR_TABLE = {
-  neutral:   { upL: -0.36, upR: -0.36, loL:  0.28, loR:  0.28, browY: 0.136, browZ:  0.00, mouthOpen: 0.00, smile:  0.08, width: 1.00, blush: 0.00, lookX: 0.0000, lookY:  0.0000 },
-  smile:     { upL: -0.28, upR: -0.28, loL:  0.08, loR:  0.08, browY: 0.139, browZ:  0.06, mouthOpen: 0.06, smile:  0.52, width: 1.12, blush: 0.24, lookX: 0.0000, lookY:  0.0000 },
-  happy:     { upL:  0.16, upR:  0.16, loL: -0.24, loR: -0.24, browY: 0.142, browZ:  0.12, mouthOpen: 0.62, smile:  0.82, width: 1.24, blush: 0.48, lookX: 0.0000, lookY:  0.0000 },
-  shy:       { upL: -0.14, upR: -0.14, loL:  0.14, loR:  0.14, browY: 0.139, browZ: -0.16, mouthOpen: 0.02, smile:  0.32, width: 0.88, blush: 0.72, lookX: 0.0022, lookY: -0.0012 },
-  surprised: { upL: -0.58, upR: -0.58, loL:  0.42, loR:  0.42, browY: 0.147, browZ:  0.08, mouthOpen: 0.88, smile: -0.05, width: 0.64, blush: 0.10, lookX: 0.0000, lookY:  0.0000 },
-  wink:      { upL: -0.34, upR:  0.34, loL:  0.12, loR: -0.18, browY: 0.139, browZ:  0.05, mouthOpen: 0.14, smile:  0.62, width: 1.12, blush: 0.34, lookX: 0.0000, lookY:  0.0000 },
-  angry:     { upL: -0.18, upR: -0.18, loL:  0.10, loR:  0.10, browY: 0.130, browZ:  0.28, mouthOpen: 0.04, smile: -0.46, width: 0.82, blush: 0.28, lookX: 0.0000, lookY:  0.0000 },
-  sleepy:    { upL:  0.14, upR:  0.14, loL:  0.16, loR:  0.16, browY: 0.133, browZ: -0.10, mouthOpen: 0.20, smile: -0.05, width: 0.84, blush: 0.15, lookX: 0.0000, lookY: -0.0018 }
+  // 기본 8종 (sample.html 100% 보존)
+  neutral:      { upL: -0.36, upR: -0.36, loL:  0.28, loR:  0.28, browY: 0.136, browZ:  0.00, mouthOpen: 0.00, smile:  0.08, width: 1.00, blush: 0.00, lookX:  0.0000, lookY:  0.0000, shine: 1.00 },
+  smile:        { upL: -0.28, upR: -0.28, loL:  0.08, loR:  0.08, browY: 0.139, browZ:  0.06, mouthOpen: 0.06, smile:  0.52, width: 1.12, blush: 0.24, lookX:  0.0000, lookY:  0.0000, shine: 1.15 },
+  happy:        { upL:  0.16, upR:  0.16, loL: -0.24, loR: -0.24, browY: 0.142, browZ:  0.12, mouthOpen: 0.62, smile:  0.82, width: 1.24, blush: 0.48, lookX:  0.0000, lookY:  0.0000, shine: 1.35 },
+  shy:          { upL: -0.14, upR: -0.14, loL:  0.14, loR:  0.14, browY: 0.139, browZ: -0.16, mouthOpen: 0.02, smile:  0.32, width: 0.88, blush: 0.72, lookX:  0.0022, lookY: -0.0012, shine: 1.25 },
+  surprised:    { upL: -0.58, upR: -0.58, loL:  0.42, loR:  0.42, browY: 0.147, browZ:  0.08, mouthOpen: 0.88, smile: -0.05, width: 0.64, blush: 0.10, lookX:  0.0000, lookY:  0.0000, shine: 1.20 },
+  wink:         { upL: -0.34, upR:  0.34, loL:  0.12, loR: -0.18, browY: 0.139, browZ:  0.05, mouthOpen: 0.14, smile:  0.62, width: 1.12, blush: 0.34, lookX:  0.0000, lookY:  0.0000, shine: 1.25 },
+  angry:        { upL: -0.18, upR: -0.18, loL:  0.10, loR:  0.10, browY: 0.130, browZ:  0.28, mouthOpen: 0.04, smile: -0.46, width: 0.82, blush: 0.28, lookX:  0.0000, lookY:  0.0000, shine: 0.90 },
+  sleepy:       { upL:  0.14, upR:  0.14, loL:  0.16, loR:  0.16, browY: 0.133, browZ: -0.10, mouthOpen: 0.20, smile: -0.05, width: 0.84, blush: 0.15, lookX:  0.0000, lookY: -0.0018, shine: 0.92 },
+  // 확장 감정 표현 (총 16종 완성)
+  bliss:        { upL:  0.22, upR:  0.22, loL: -0.22, loR: -0.22, browY: 0.140, browZ: -0.08, mouthOpen: 0.08, smile:  0.74, width: 1.16, blush: 0.66, lookX:  0.0000, lookY: -0.0006, shine: 1.38 },
+  flustered:    { upL: -0.42, upR: -0.42, loL:  0.26, loR:  0.26, browY: 0.143, browZ: -0.20, mouthOpen: 0.34, smile:  0.04, width: 0.78, blush: 0.88, lookX: -0.0024, lookY:  0.0008, shine: 1.32 },
+  ticklish:     { upL:  0.24, upR: -0.26, loL: -0.20, loR: -0.10, browY: 0.141, browZ: -0.12, mouthOpen: 0.48, smile:  0.78, width: 1.20, blush: 0.68, lookX:  0.0014, lookY:  0.0004, shine: 1.34 },
+  playful:      { upL: -0.34, upR:  0.12, loL:  0.06, loR: -0.14, browY: 0.141, browZ:  0.10, mouthOpen: 0.24, smile:  0.68, width: 1.16, blush: 0.36, lookX:  0.0012, lookY:  0.0005, shine: 1.30 },
+  pout:         { upL: -0.12, upR: -0.12, loL:  0.06, loR:  0.06, browY: 0.132, browZ:  0.22, mouthOpen: 0.02, smile: -0.34, width: 0.72, blush: 0.54, lookX: -0.0018, lookY:  0.0004, shine: 1.05 },
+  affectionate: { upL:  0.08, upR:  0.08, loL: -0.18, loR: -0.18, browY: 0.139, browZ: -0.06, mouthOpen: 0.06, smile:  0.64, width: 1.14, blush: 0.58, lookX:  0.0000, lookY: -0.0004, shine: 1.45 },
+  teasing:      { upL: -0.36, upR:  0.06, loL:  0.08, loR: -0.12, browY: 0.142, browZ:  0.16, mouthOpen: 0.12, smile:  0.58, width: 1.18, blush: 0.32, lookX:  0.0018, lookY:  0.0002, shine: 1.28 },
+  relaxed:      { upL:  0.02, upR:  0.02, loL:  0.08, loR:  0.08, browY: 0.137, browZ: -0.06, mouthOpen: 0.04, smile:  0.40, width: 1.06, blush: 0.26, lookX:  0.0000, lookY: -0.0008, shine: 1.12 }
 };
 
 export { VALID_POSES, VALID_EXPRS };
@@ -48,6 +58,7 @@ function tagPart(obj, part) {
   obj.traverse(child => {
     if (child.isMesh) {
       child.userData.hitPart = part;
+      child.userData.part = part;
     }
   });
   return obj;
@@ -83,10 +94,19 @@ export class CharacterController {
     this.idleExprOverride = null;   // 대기 행동 중 자연 미세 표정(미소/윙크/졸림 등)
 
     // 2) 부위별 터치 즉각 움찔(Flinch) 물리 반사 상태
-    this.flinchType = null;         // 'head' | 'face' | 'arm' | 'hand' | 'waist'
+    this.flinchType = null;         // 'head' | 'face' | 'arm' | 'hand' | 'waist' | 'legs'
     this.flinchTimer = 0;
     this.flinchDuration = 0.55;
     this.flinchSide = 1;            // 좌/우 랜덤 방향성
+
+    // 2-1) 실시간 쓰담쓰담(Petting) 진행 상태 & 감정 연동 마이크로 모션 상태
+    this.petState = null;           // { part, dx, dy, intensity }
+    this.petSmoothDx = 0;
+    this.petSmoothDy = 0;
+    this.microMotionType = null;    // 'head_tilt' | 'nuzzle' | 'shy_avert' | 'tickle_squirm' | 'happy_nod' | 'playful_sway' | 'leg_kick_soft'
+    this.microMotionTimer = 0;
+    this.microMotionDuration = 1.0;
+    this.microMotionSide = 1;
 
     // 3) 자유 행동 프로시저럴 모션 상태 (내장 16종 + AI 실시간 관절 JSON)
     this.activeMotion = null;
@@ -312,7 +332,8 @@ export class CharacterController {
     tagPart(nose, 'face');
     g.add(nose);
 
-    // 3) 눈 · 홍채 · 하이라이트 · 상/하 눈꺼풀 · 속눈썹 · 눈썹 · 볼터치
+    // 눈 · 홍채 · 하이라이트 · 상/하 눈꺼풀 · 속눈썹 · 눈썹 · 볼터치
+    faceRig.shines = [];
     [-1, 1].forEach(dir => {
       const eyePivot = new THREE.Group();
       eyePivot.position.set(dir * 0.030, 0.114, 0.074);
@@ -331,6 +352,7 @@ export class CharacterController {
       irisG.add(iris, pupil, shine);
       eyePivot.add(irisG);
       faceRig.irisGroups.push(irisG);
+      faceRig.shines.push(shine);
 
       const upLidPivot = new THREE.Group();
       const upLid = new THREE.Mesh(
@@ -637,12 +659,15 @@ export class CharacterController {
       rig['wrist' + side] = wrist;
     });
 
-    // 양다리
+    // 양다리 (전 파츠 'legs' 히트박스 매핑)
     [-1, 1].forEach(dir => {
       const side = dir === -1 ? 'L' : 'R';
       const hipJ = new THREE.Group();
       hipJ.position.set(dir * 0.088, -0.055, 0);
-      hipJ.add(this._makeJoint(0.044));
+      const hipBall = this._makeJoint(0.044);
+      hipBall.userData.hitPart = 'legs';
+      hipBall.userData.part = 'legs';
+      hipJ.add(hipBall);
       rig.hips.add(hipJ);
 
       const thigh = this._createLatheLimb(
@@ -650,11 +675,15 @@ export class CharacterController {
         0.372, this.bodyMat, 0.96, 1.04
       );
       thigh.position.y = -0.030;
+      tagPart(thigh, 'legs');
       hipJ.add(thigh);
 
       const knee = new THREE.Group();
       knee.position.set(0, -0.422, 0);
-      knee.add(this._makeJoint(0.034));
+      const kneeBall = this._makeJoint(0.034);
+      kneeBall.userData.hitPart = 'legs';
+      kneeBall.userData.part = 'legs';
+      knee.add(kneeBall);
       hipJ.add(knee);
 
       const shin = this._createLatheLimb(
@@ -662,14 +691,20 @@ export class CharacterController {
         0.366, this.bodyMat, 0.95, 1.05
       );
       shin.position.y = -0.024;
+      tagPart(shin, 'legs');
       knee.add(shin);
 
       const ankle = new THREE.Group();
       ankle.position.set(0, -0.406, 0);
-      ankle.add(this._makeJoint(0.024));
+      const ankleBall = this._makeJoint(0.024);
+      ankleBall.userData.hitPart = 'legs';
+      ankleBall.userData.part = 'legs';
+      ankle.add(ankleBall);
       knee.add(ankle);
 
-      ankle.add(this._createSculptedFoot());
+      const foot = this._createSculptedFoot();
+      tagPart(foot, 'legs');
+      ankle.add(foot);
 
       rig['hip' + side] = hipJ;
       rig['knee' + side] = knee;
@@ -785,11 +820,14 @@ export class CharacterController {
         node.castShadow = true;
         node.receiveShadow = true;
         const name = (node.name || '').toLowerCase();
-        if (name.includes('hair') || name.includes('head')) node.userData.hitPart = 'head';
-        else if (name.includes('face')) node.userData.hitPart = 'face';
-        else if (name.includes('hand')) node.userData.hitPart = 'hand';
-        else if (name.includes('arm') || name.includes('shoulder')) node.userData.hitPart = 'arm';
-        else node.userData.hitPart = 'waist';
+        let assignedPart = 'waist';
+        if (name.includes('hair') || name.includes('head')) assignedPart = 'head';
+        else if (name.includes('face') || name.includes('neck')) assignedPart = 'face';
+        else if (name.includes('hand') || name.includes('finger')) assignedPart = 'hand';
+        else if (name.includes('arm') || name.includes('shoulder') || name.includes('elbow')) assignedPart = 'arm';
+        else if (name.includes('thigh') || name.includes('leg') || name.includes('calf') || name.includes('knee') || name.includes('foot') || name.includes('shin') || name.includes('ankle') || name.includes('toe')) assignedPart = 'legs';
+        node.userData.hitPart = assignedPart;
+        node.userData.part = assignedPart;
 
         if (node.morphTargetDictionary && node.morphTargetInfluences) {
           this.glbMorphMeshes.push(node);
@@ -923,6 +961,36 @@ export class CharacterController {
     this.currentExpr = VALID_EXPRS.has(normalized) ? normalized : 'neutral';
   }
 
+  /**
+   * 실시간 쓰담쓰담(Petting) 진행 상태 업데이트 (null 전달 시 해제)
+   */
+  setPettingState(info) {
+    if (!info) {
+      this.petState = null;
+      return;
+    }
+    this.petState = {
+      part: info.part || 'head',
+      dx: Number(info.dx) || 0,
+      dy: Number(info.dy) || 0,
+      intensity: THREE.MathUtils.clamp(Number(info.intensity) || 0.4, 0.1, 1.0)
+    };
+    this.idleAction = null;
+    this.idleExprOverride = null;
+  }
+
+  /**
+   * 감정표현에 연동된 짧은 절차적 마이크로 모션 실행
+   * @param {'head_tilt'|'nuzzle'|'shy_avert'|'tickle_squirm'|'happy_nod'|'playful_sway'|'leg_kick_soft'} type
+   */
+  triggerMicroMotion(type, duration = 1.15) {
+    if (!type) return;
+    this.microMotionType = type;
+    this.microMotionDuration = Math.max(0.45, duration);
+    this.microMotionTimer = this.microMotionDuration;
+    this.microMotionSide = Math.random() < 0.5 ? -1 : 1;
+  }
+
   setTalking(talking) {
     this.isTalking = Boolean(talking);
   }
@@ -933,11 +1001,11 @@ export class CharacterController {
 
   /**
    * 부위별 즉각 움찔(Flinch) 반사 모션 트리거
-   * @param {'head'|'face'|'arm'|'hand'|'waist'} part
+   * @param {'head'|'face'|'arm'|'hand'|'waist'|'legs'} part
    */
   triggerTouchFlinch(part) {
     this.flinchType = part || 'waist';
-    this.flinchDuration = part === 'waist' ? 0.68 : (part === 'face' ? 0.58 : 0.52);
+    this.flinchDuration = (part === 'waist' || part === 'legs') ? 0.68 : (part === 'face' ? 0.58 : 0.52);
     this.flinchTimer = this.flinchDuration;
     this.flinchSide = Math.random() < 0.5 ? -1 : 1;
     // 자율 대기 행동은 즉시 중단해 터치 반응이 최우선 보이도록 함
@@ -1024,8 +1092,8 @@ export class CharacterController {
         return (localPt.y > 0.045 || localPt.z < 0.01) ? 'head' : 'face';
       }
 
-      if (obj.userData.hitPart) {
-        return obj.userData.hitPart;
+      if (obj.userData.hitPart || obj.userData.part) {
+        return obj.userData.hitPart || obj.userData.part;
       }
     }
     return null;
@@ -1410,7 +1478,112 @@ export class CharacterController {
         chRot[0] += 0.06 * kick;
         hdRot[0] += 0.18 * kick;
         hdRot[2] += s * 0.14 * kick;
+      } else if (this.flinchType === 'legs') {
+        // 다리 터치: 간지럽고 깜짝 놀라 한쪽 무릎·발끝 살짝 들썩 & 체중 이동
+        hPos[1] += 0.014 * kick;
+        hPos[0] -= s * 0.028 * kick;
+        hRot[2] -= s * 0.08 * kick;
+        chRot[0] += 0.12 * kick;
+        hdRot[0] += 0.14 * kick;
+        hdRot[2] -= s * 0.15 * kick;
+        if (s < 0) {
+          hpL[0] -= 0.28 * kick; knL[0] += 0.52 * kick; anL[0] -= 0.24 * kick;
+        } else {
+          hpR[0] -= 0.28 * kick; knR[0] += 0.52 * kick; anR[0] -= 0.24 * kick;
+        }
+        shL[0] -= 0.22 * kick;
+        shR[0] -= 0.22 * kick;
       }
+    }
+
+    // 절차적 감정 마이크로 모션 오버레이 (고개 갸웃 · 비비기 · 수줍음 · 간지럼 등)
+    if (this.microMotionTimer > 0) {
+      this.microMotionTimer = Math.max(0, this.microMotionTimer - dt);
+      const mp = 1 - this.microMotionTimer / Math.max(0.01, this.microMotionDuration);
+      const env = Math.sin(mp * Math.PI);
+      const ms = this.microMotionSide;
+
+      if (this.microMotionType === 'head_tilt') {
+        hdRot[2] += ms * 0.24 * env;
+        hdRot[0] += 0.06 * env;
+        nkRot[2] += ms * 0.08 * env;
+      } else if (this.microMotionType === 'nuzzle') {
+        const rock = Math.sin(mp * Math.PI * 3);
+        hdRot[0] += 0.12 * env;
+        hdRot[2] += (0.16 * ms + rock * 0.14) * env;
+        chRot[2] += 0.06 * ms * env;
+        hPos[1] -= 0.008 * env;
+      } else if (this.microMotionType === 'shy_avert') {
+        hdRot[1] -= ms * 0.30 * env;
+        hdRot[0] += 0.12 * env;
+        chRot[1] -= ms * 0.10 * env;
+        shL[2] += 0.10 * env;
+        shR[2] -= 0.10 * env;
+      } else if (this.microMotionType === 'tickle_squirm') {
+        const wriggle = Math.sin(mp * Math.PI * 5);
+        abRot[2] += wriggle * 0.10 * env;
+        chRot[1] += wriggle * 0.14 * env;
+        hdRot[2] -= wriggle * 0.15 * env;
+        shL[0] -= 0.26 * env; shR[0] -= 0.26 * env;
+        knL[0] += Math.max(0, wriggle) * 0.16 * env;
+        knR[0] += Math.max(0, -wriggle) * 0.16 * env;
+      } else if (this.microMotionType === 'happy_nod') {
+        const nod = Math.sin(mp * Math.PI * 4);
+        hdRot[0] += Math.max(0, nod) * 0.16 * env;
+        hPos[1] += Math.abs(nod) * 0.008 * env;
+      } else if (this.microMotionType === 'playful_sway') {
+        const sw = Math.sin(mp * Math.PI * 3);
+        hPos[0] += sw * 0.025 * env;
+        hRot[2] += sw * 0.06 * env;
+        chRot[1] -= sw * 0.12 * env;
+        hdRot[2] -= sw * 0.14 * env;
+      } else if (this.microMotionType === 'leg_kick_soft') {
+        const kick = Math.sin(mp * Math.PI * 2);
+        hPos[0] -= ms * 0.025 * env;
+        hRot[2] -= ms * 0.06 * env;
+        if (ms < 0) {
+          hpL[0] -= 0.18 * env; knL[0] += 0.34 * env; anL[0] += kick * 0.22 * env;
+        } else {
+          hpR[0] -= 0.18 * env; knR[0] += 0.34 * env; anR[0] += kick * 0.22 * env;
+        }
+      }
+    }
+
+    // 실시간 쓰담쓰담(Petting) 진행 중 반응 (손짓 방향 따라 고개/몸 미세 기울임 · 체중 이동)
+    let petBlushBoost = 0;
+    let petEyeCloseBoost = 0;
+    let petSmileBoost = 0;
+    if (this.petState) {
+      const kp = 1 - Math.exp(-12.0 * dt);
+      this.petSmoothDx = damp(this.petSmoothDx, THREE.MathUtils.clamp(this.petState.dx * 0.018, -0.35, 0.35), kp);
+      this.petSmoothDy = damp(this.petSmoothDy, THREE.MathUtils.clamp(this.petState.dy * 0.018, -0.35, 0.35), kp);
+      const inten = this.petState.intensity;
+      const wave = Math.sin(t * 7.5) * 0.05 * inten;
+      petBlushBoost = 0.42 * inten;
+      petEyeCloseBoost = 0.56 * inten;
+      petSmileBoost = 0.35 * inten;
+
+      if (this.petState.part === 'head' || this.petState.part === 'face') {
+        hdRot[2] += (this.petSmoothDx * 0.72 + wave);
+        hdRot[0] += 0.08 * inten + this.petSmoothDy * 0.32;
+        chRot[2] += this.petSmoothDx * 0.22;
+      } else if (this.petState.part === 'legs') {
+        hPos[0] += this.petSmoothDx * 0.055 + wave * 0.35;
+        hRot[2] += this.petSmoothDx * 0.16;
+        abRot[1] -= this.petSmoothDx * 0.22;
+        knL[0] += Math.max(0, -this.petSmoothDx) * 0.28 + 0.06 * inten;
+        knR[0] += Math.max(0,  this.petSmoothDx) * 0.28 + 0.06 * inten;
+        hdRot[0] += 0.10 * inten;
+        hdRot[2] -= this.petSmoothDx * 0.26;
+      } else {
+        chRot[1] += this.petSmoothDx * 0.36;
+        chRot[2] += this.petSmoothDx * 0.18 + wave * 0.6;
+        hdRot[1] += this.petSmoothDx * 0.24;
+        hdRot[2] -= this.petSmoothDx * 0.20;
+      }
+    } else {
+      this.petSmoothDx = damp(this.petSmoothDx, 0, k);
+      this.petSmoothDy = damp(this.petSmoothDy, 0, k);
     }
 
     // 관절 보간 적용 (움찔 반사 중에는 보간 속도를 2배 빠르게 해 즉각적인 반응감 구현)
@@ -1431,10 +1604,11 @@ export class CharacterController {
 
     // 12. 표정 + 자동 눈 깜빡임 + 실시간 립싱크 업데이트
     // 대기 중 기본(neutral) 표정일 때는 자율 행동의 미세 표정(미소/윙크 등)을 자연스럽게 연동
-    const effectiveExpr =
-      this.currentPose === 'idle' && this.currentExpr === 'neutral' && this.idleExprOverride && !this.isTalking
+    const effectiveExpr = this.petState
+      ? (this.petState.part === 'legs' ? 'ticklish' : (this.petState.part === 'waist' ? 'affectionate' : 'bliss'))
+      : (this.currentPose === 'idle' && this.currentExpr === 'neutral' && this.idleExprOverride && !this.isTalking
         ? this.idleExprOverride
-        : this.currentExpr;
+        : this.currentExpr);
     const ex = EXPR_TABLE[effectiveExpr] || EXPR_TABLE.neutral;
 
     this.blinkClock += dt;
@@ -1449,15 +1623,15 @@ export class CharacterController {
       }
     }
 
-    const blinkL = (effectiveExpr === 'happy') ? 0 : blinkAmt;
-    const blinkR = (effectiveExpr === 'happy' || effectiveExpr === 'wink') ? 0 : blinkAmt;
+    const blinkL = (effectiveExpr === 'happy' || effectiveExpr === 'bliss') ? 0 : blinkAmt;
+    const blinkR = (effectiveExpr === 'happy' || effectiveExpr === 'bliss' || effectiveExpr === 'wink') ? 0 : blinkAmt;
 
-    const targetUpL = THREE.MathUtils.lerp(ex.upL, 0.42, blinkL);
-    const targetUpR = THREE.MathUtils.lerp(ex.upR, 0.42, blinkR);
+    const targetUpL = THREE.MathUtils.clamp(THREE.MathUtils.lerp(ex.upL, 0.42, blinkL) + petEyeCloseBoost * 0.25, -0.62, 0.45);
+    const targetUpR = THREE.MathUtils.clamp(THREE.MathUtils.lerp(ex.upR, 0.42, blinkR) + petEyeCloseBoost * 0.25, -0.62, 0.45);
     rig.face.upperLids[0].rotation.x = damp(rig.face.upperLids[0].rotation.x, targetUpL, kFace);
     rig.face.upperLids[1].rotation.x = damp(rig.face.upperLids[1].rotation.x, targetUpR, kFace);
-    rig.face.lowerLids[0].rotation.x = damp(rig.face.lowerLids[0].rotation.x, ex.loL, kFace);
-    rig.face.lowerLids[1].rotation.x = damp(rig.face.lowerLids[1].rotation.x, ex.loR, kFace);
+    rig.face.lowerLids[0].rotation.x = damp(rig.face.lowerLids[0].rotation.x, ex.loL - petEyeCloseBoost * 0.12, kFace);
+    rig.face.lowerLids[1].rotation.x = damp(rig.face.lowerLids[1].rotation.x, ex.loR - petEyeCloseBoost * 0.12, kFace);
 
     // 눈썹
     rig.face.brows[0].position.y = damp(rig.face.brows[0].position.y, ex.browY, kFace);
@@ -1465,16 +1639,24 @@ export class CharacterController {
     rig.face.brows[0].rotation.z = damp(rig.face.brows[0].rotation.z, -ex.browZ, kFace);
     rig.face.brows[1].rotation.z = damp(rig.face.brows[1].rotation.z,  ex.browZ, kFace);
 
-    // 시선 미세 움직임 (자율 행동 시선 연동 포함)
-    const microLookX = ex.lookX + idleLookX + Math.sin(t * 0.9) * 0.0008;
+    // 시선 미세 움직임 + 동공 반짝임 (자율 행동 및 쓰담쓰담 연동)
+    const microLookX = ex.lookX + idleLookX + (this.petState ? this.petSmoothDx * 0.004 : 0) + Math.sin(t * 0.9) * 0.0008;
     const microLookY = ex.lookY + idleLookY;
     rig.face.irisGroups.forEach(ig => {
       ig.position.x = damp(ig.position.x, microLookX, kFace);
       ig.position.y = damp(ig.position.y, microLookY, kFace);
     });
+    if (rig.face.shines) {
+      const targetShine = (ex.shine || 1.0) + (this.petState ? 0.25 : 0);
+      rig.face.shines.forEach(sh => {
+        const sVal = damp(sh.scale.x, targetShine, kFace);
+        sh.scale.set(sVal, sVal, 1);
+      });
+    }
 
     // 볼터치
-    this.blushMat.opacity = damp(this.blushMat.opacity, ex.blush, k * 0.9);
+    const targetBlush = Math.min(0.95, ex.blush + petBlushBoost);
+    this.blushMat.opacity = damp(this.blushMat.opacity, targetBlush, k * 0.95);
 
     // 입 & 실시간 립싱크 (TTS 연동 규격과 동일)
     let talkPulse = 0;
@@ -1491,7 +1673,7 @@ export class CharacterController {
       : ex.width;
 
     this.curOpen = damp(this.curOpen, targetOpen, kFace);
-    this.curSmile = damp(this.curSmile, ex.smile, kFace);
+    this.curSmile = damp(this.curSmile, Math.min(1, ex.smile + petSmileBoost), kFace);
     this.curWidth = damp(this.curWidth, targetWidth, kFace);
 
     const m = rig.face.mouth;

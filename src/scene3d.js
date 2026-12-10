@@ -45,8 +45,19 @@ export class Scene3D {
 
   _getViewportSize() {
     const rect = this.container.getBoundingClientRect();
-    const w = Math.round(rect.width) || this.container.clientWidth || document.documentElement.clientWidth;
-    const h = Math.round(rect.height) || this.container.clientHeight || document.documentElement.clientHeight;
+    const w = Math.round(rect.width) || this.container.clientWidth || window.innerWidth || document.documentElement.clientWidth;
+    let h = Math.round(rect.height) || this.container.clientHeight || window.innerHeight || document.documentElement.clientHeight;
+
+    const isIOSStandalone =
+      window.navigator.standalone === true ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches);
+    if (isIOSStandalone) {
+      const physH = window.innerWidth < window.innerHeight
+        ? Math.max(window.screen.height, window.screen.width)
+        : Math.min(window.screen.height, window.screen.width);
+      h = Math.max(this.container.clientHeight || 0, window.innerHeight || 0, physH || 0, h);
+    }
+
     return { w: Math.max(1, w), h: Math.max(1, h) };
   }
 
@@ -68,7 +79,7 @@ export class Scene3D {
       alpha: true,
       powerPreference: 'high-performance'
     });
-    this.renderer.setSize(w, h);
+    this.renderer.setSize(w, h, false);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setClearColor(0x0f1014, 1);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -89,14 +100,106 @@ export class Scene3D {
     this.camGoalTarget.copy(initFrame.target);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
+    this.controls.enablePan = false;
     this.controls.minDistance = 0.42;
     this.controls.maxDistance = 6.2;
     this.controls.maxPolarAngle = Math.PI * 0.505;
+
+    // 시점 조작 분리: PC는 우클릭 드래그 회전(좌클릭은 쓰담쓰담/터치 전용), 모바일은 2손가락만 회전·줌
+    this.controls.mouseButtons = {
+      LEFT: null,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE
+    };
+    if (THREE.TOUCH && THREE.TOUCH.DOLLY_ROTATE !== undefined) {
+      this.controls.touches = {
+        ONE: null,
+        TWO: THREE.TOUCH.DOLLY_ROTATE
+      };
+    } else {
+      this.controls.touches = { ONE: null, TWO: null };
+      this._bindTwoFingerOrbitFallback();
+    }
+
+    this.renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
       this.camLerpActive = false;
     });
+  }
+
+  /**
+   * THREE.TOUCH.DOLLY_ROTATE 미지원 시 2손가락 이동 평균 회전 + 핀치 줌 폴백
+   */
+  _bindTwoFingerOrbitFallback() {
+    const dom = this.renderer.domElement;
+    let prevMid = null;
+    let prevDist = 0;
+    const offset = new THREE.Vector3();
+    const spherical = new THREE.Spherical();
+
+    const getTwoInfo = touches => {
+      const a = touches[0];
+      const b = touches[1];
+      return {
+        midX: (a.clientX + b.clientX) * 0.5,
+        midY: (a.clientY + b.clientY) * 0.5,
+        dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+      };
+    };
+
+    dom.addEventListener('touchstart', e => {
+      if (e.touches.length === 2) {
+        this.camLerpActive = false;
+        const info = getTwoInfo(e.touches);
+        prevMid = { x: info.midX, y: info.midY };
+        prevDist = info.dist;
+      } else {
+        prevMid = null;
+      }
+    }, { passive: true });
+
+    dom.addEventListener('touchmove', e => {
+      if (e.touches.length !== 2 || !prevMid) return;
+      const info = getTwoInfo(e.touches);
+      const dx = info.midX - prevMid.x;
+      const dy = info.midY - prevMid.y;
+
+      offset.copy(this.camera.position).sub(this.controls.target);
+      spherical.setFromVector3(offset);
+
+      const rotScale = (2 * Math.PI) / Math.max(320, dom.clientHeight || window.innerHeight);
+      spherical.theta -= dx * rotScale * 0.9;
+      spherical.phi = THREE.MathUtils.clamp(
+        spherical.phi - dy * rotScale * 0.9,
+        0.18,
+        this.controls.maxPolarAngle
+      );
+
+      if (prevDist > 10 && info.dist > 10) {
+        const zoomFactor = prevDist / info.dist;
+        spherical.radius = THREE.MathUtils.clamp(
+          spherical.radius * zoomFactor,
+          this.controls.minDistance,
+          this.controls.maxDistance
+        );
+      }
+
+      offset.setFromSpherical(spherical);
+      this.camera.position.copy(this.controls.target).add(offset);
+      this.camera.lookAt(this.controls.target);
+
+      prevMid = { x: info.midX, y: info.midY };
+      prevDist = info.dist;
+    }, { passive: true });
+
+    dom.addEventListener('touchend', e => {
+      if (e.touches.length < 2) {
+        prevMid = null;
+        prevDist = 0;
+      }
+    }, { passive: true });
   }
 
   _ensureComposer() {
@@ -676,7 +779,7 @@ export class Scene3D {
       const { w, h } = this._getViewportSize();
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
+      this.renderer.setSize(w, h, false);
       if (this.composer) {
         this.composer.setSize(w, h);
       }

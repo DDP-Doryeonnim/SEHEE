@@ -192,8 +192,19 @@ export const EXPR_LIST = [
   { id: 'sleepy', label: '졸림' }
 ];
 
+export const EXTENDED_EXPR_IDS = [
+  'bliss',
+  'flustered',
+  'ticklish',
+  'playful',
+  'pout',
+  'affectionate',
+  'teasing',
+  'relaxed'
+];
+
 export const VALID_POSES = new Set(POSE_LIST.map(p => p.id));
-export const VALID_EXPRS = new Set(EXPR_LIST.map(e => e.id));
+export const VALID_EXPRS = new Set([...EXPR_LIST.map(e => e.id), ...EXTENDED_EXPR_IDS]);
 
 /**
  * 실사 모드 무드 10종 프리셋
@@ -475,6 +486,21 @@ export const TOUCH_PART_META = {
     ],
     headNod: false,
     affectionDelta: 1
+  },
+  legs: {
+    label: '다리',
+    pose: 'shy',
+    expr: 'surprised',
+    followUpExpr: 'ticklish',
+    followUpDelayMs: 820,
+    variants: [
+      { pose: 'shy', expr: 'surprised', followUpExpr: 'ticklish' },
+      { pose: 'model', expr: 'playful' },
+      { pose: 'shy', expr: 'flustered', followUpExpr: 'shy' },
+      { pose: 'idle', expr: 'teasing' }
+    ],
+    headNod: false,
+    affectionDelta: 1
   }
 };
 
@@ -580,6 +606,9 @@ export const AFFECTION_RULES = {
   TOUCH_COOLDOWN_MS: 30000,       // Lv.1~4 터치 호감도 30초 쿨다운 (+1)
   TOUCH_HIGH_LV_THRESHOLD: 5,     // Lv.5 이상부터 터치 쿨다운 60초 적용
   TOUCH_HIGH_LV_COOLDOWN_MS: 60000,
+  PET_COOLDOWN_MS: 25000,         // 쓰담쓰담 전용 25초 쿨다운 (단순 터치와 별도 관리)
+  PET_DELTA: 2,                   // 쓰담쓰담 기본 +2
+  PET_HIGH_LV_DELTA: 1,           // Lv.5 이상 +1
   CHAT_COOLDOWN_MS: 20000,        // 일반/심화 대화·비전 20초 쿨다운
   TOUCH_DELTA: 1,
   CHAT_LIGHT_DELTA: 1,
@@ -609,7 +638,7 @@ export function evaluateAffectionGain({
   meta = {},
   currentLevel = 1,
   now = Date.now(),
-  cooldowns = { touch: 0, chat: 0 },
+  cooldowns = { touch: 0, pet: 0, chat: 0 },
   lastChatText = '',
   lastBriefingDate = '',
   todayStr = getLocalDateKey(new Date(now))
@@ -623,6 +652,15 @@ export function evaluateAffectionGain({
         return { delta: 0, reason: 'touch_cooldown' };
       }
       return { delta: AFFECTION_RULES.TOUCH_DELTA, reason: 'ok', nextTouchAt: now };
+    }
+    case 'pet': {
+      if (cooldowns.pet > 0 && (now - cooldowns.pet) < AFFECTION_RULES.PET_COOLDOWN_MS) {
+        return { delta: 0, reason: 'pet_cooldown' };
+      }
+      const delta = currentLevel >= AFFECTION_RULES.TOUCH_HIGH_LV_THRESHOLD
+        ? AFFECTION_RULES.PET_HIGH_LV_DELTA
+        : AFFECTION_RULES.PET_DELTA;
+      return { delta, reason: 'ok', nextPetAt: now };
     }
     case 'local_cmd':
       return { delta: 0, reason: 'local_cmd_no_gain' };

@@ -18,7 +18,7 @@ import {
   getLocalDateKey
 } from './config.js';
 import { getCharacterRoster, getCharacterById } from './characters.js';
-import { pickTouchDialogue, EVENT_DIALOGUES } from './dialogues.js';
+import { pickTouchDialogue, pickInteractionReaction, EVENT_DIALOGUES } from './dialogues.js';
 import { storage } from './storage.js';
 import { memory } from './memory.js';
 import { Scene3D } from './scene3d.js';
@@ -46,9 +46,11 @@ class SeheeApp {
     this.lastTouchTime = 0;
     this.lastTouchVariantIdx = {};
     this.pointerDownPos = null;
+    this.activePointers = new Map();
+    this.strokeGesture = null;
     this.manualLipsyncTest = false;
     this.aiBusy = false;
-    this.affectionCooldowns = { touch: 0, chat: 0 };
+    this.affectionCooldowns = { touch: 0, pet: 0, chat: 0 };
     this.lastAffectionChatText = '';
     this.levelPulseTimer = null;
 
@@ -171,37 +173,201 @@ class SeheeApp {
   }
 
   /**
-   * 3D 캔버스 Raycaster 부위별 터치 (드래그 8px 미만 탭 + 1.5초 쿨다운)
+   * 3D 캔버스 Raycaster 부위별 단순 터치(Tap) vs 한 손/좌클릭 쓰담쓰담(Petting) 정밀 구분
+   * - 2손가락 이상 감지 시 쓰담쓰담 즉시 취소 (2손가락 시점 회전과 충돌 차단)
    */
   _bindCanvasTouch() {
     const dom = this.scene3d.renderer.domElement;
 
     dom.addEventListener('pointerdown', e => {
-      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      this.activePointers.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        pointerType: e.pointerType,
+        button: e.button
+      });
+
+      // 멀티터치(2손가락 이상) 시작 시 진행 중이던 쓰담쓰담/터치 제스처 즉시 취소
+      if (this.activePointers.size >= 2) {
+        this._cancelStrokeGesture();
+        return;
+      }
+
+      // PC 마우스는 좌클릭(button === 0)만 쓰담쓰담·터치 허용 (우클릭 드래그는 시점 회전 전용)
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const hitPart = this.character.raycastPart(e.clientX, e.clientY, dom, this.scene3d.camera);
+      this.strokeGesture = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        prevX: e.clientX,
+        prevY: e.clientY,
+        startTime: Date.now(),
+        hitPart,
+        currentPart: hitPart,
+        strokeDist: 0,
+        isPetting: false,
+        petTriggeredInStroke: false,
+        lastReactionAt: 0,
+        lastSparkleAt: 0
+      };
     });
 
-    dom.addEventListener('pointerup', e => {
-      if (!this.pointerDownPos) return;
-      const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-      this.pointerDownPos = null;
+    dom.addEventListener('pointermove', e => {
+      if (this.activePointers.has(e.pointerId)) {
+        const ptr = this.activePointers.get(e.pointerId);
+        ptr.x = e.clientX;
+        ptr.y = e.clientY;
+      }
 
-      // 드래그 회전과 구분 (8px 미만 탭만 부위 터치로 판정)
-      if (dist >= APP_CONSTANTS.TOUCH_DRAG_THRESHOLD_PX) return;
+      if (this.activePointers.size >= 2) {
+        this._cancelStrokeGesture();
+        return;
+      }
 
-      const now = Date.now();
-      if (now - this.lastTouchTime < APP_CONSTANTS.TOUCH_COOLDOWN_MS) return;
+      const g = this.strokeGesture;
+      if (!g || g.pointerId !== e.pointerId) return;
 
-      const part = this.character.raycastPart(e.clientX, e.clientY, dom, this.scene3d.camera);
-      if (!part) return;
+      const dx = e.clientX - g.prevX;
+      const dy = e.clientY - g.prevY;
+      const step = Math.hypot(dx, dy);
+      g.prevX = e.clientX;
+      g.prevY = e.clientY;
+      if (step < 0.8) return;
 
-      this.lastTouchTime = now;
-      this._handleBodyPartTouch(part);
+      const moveHit = this.character.raycastPart(e.clientX, e.clientY, dom, this.scene3d.camera);
+      if (moveHit) {
+        g.currentPart = moveHit;
+        g.hitPart = g.hitPart || moveHit;
+        g.strokeDist += step;
+      } else if (g.isPetting && g.currentPart) {
+        // 쓰담쓰담 중 손끝이 살짝 스쳐도 부드럽게 감쇠 유지
+        g.strokeDist += step * 0.45;
+      }
+
+      // 35px 이상 캐릭터 위 문지르기 -> 쓰담쓰담 실시간 진행 상태 돌입
+      if (g.strokeDist >= 35 && g.currentPart) {
+        g.isPetting = true;
+        const now = Date.now();
+        this.character.setPettingState({
+          part: g.currentPart,
+          dx,
+          dy,
+          intensity: Math.min(1, (g.strokeDist - 35) / 75)
+        });
+
+        if (now - g.lastSparkleAt >= 130) {
+          g.lastSparkleAt = now;
+          this._spawnPetSparkle(e.clientX, e.clientY);
+        }
+
+        // 110px 도달 시 쓰담쓰담 완료 반응 발동 (연속 문지름 시 2.2초 간격으로 갱신)
+        if (g.strokeDist >= 110 && (!g.petTriggeredInStroke || (now - g.lastReactionAt >= 2200))) {
+          g.petTriggeredInStroke = true;
+          g.lastReactionAt = now;
+          this.onCharacterPet(g.currentPart);
+        }
+      }
+    });
+
+    const onPointerEnd = e => {
+      this.activePointers.delete(e.pointerId);
+
+      const g = this.strokeGesture;
+      if (!g || g.pointerId !== e.pointerId) {
+        if (this.activePointers.size === 0) {
+          this.character.setPettingState(null);
+        }
+        return;
+      }
+
+      this.strokeGesture = null;
+      this.character.setPettingState(null);
+
+      if (e.type !== 'pointerup' || this.activePointers.size > 0) return;
+
+      if (g.isPetting) {
+        // 35px~109px 쓰담쓰담 진행 후 손을 뗀 경우에도 1회 완료 리액션 발동
+        if (!g.petTriggeredInStroke && g.currentPart) {
+          this.onCharacterPet(g.currentPart);
+        }
+        return;
+      }
+
+      const totalDist = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+      const elapsed = Date.now() - g.startTime;
+      if (totalDist < 14 && elapsed < 350 && g.hitPart) {
+        const now = Date.now();
+        if (now - this.lastTouchTime < APP_CONSTANTS.TOUCH_COOLDOWN_MS) return;
+        this.lastTouchTime = now;
+        this.onCharacterTap(g.hitPart);
+      }
+    };
+
+    dom.addEventListener('pointerup', onPointerEnd);
+    dom.addEventListener('pointercancel', onPointerEnd);
+    dom.addEventListener('pointerleave', () => {
+      if (this.activePointers.size === 0) {
+        this._cancelStrokeGesture();
+      }
     });
   }
 
+  _cancelStrokeGesture() {
+    this.strokeGesture = null;
+    this.character.setPettingState(null);
+  }
+
+  _spawnPetSparkle(x, y) {
+    const glyphs = ['♡', '✦', '♥', '✨'];
+    const el = document.createElement('span');
+    el.className = 'pet-sparkle-particle';
+    el.textContent = glyphs[Math.floor(Math.random() * glyphs.length)];
+    const driftX = Math.round((Math.random() - 0.5) * 28);
+    el.style.left = `${Math.round(x)}px`;
+    el.style.top = `${Math.round(y - 8)}px`;
+    el.style.setProperty('--drift-x', `${driftX}px`);
+    el.style.color = Math.random() < 0.6 ? '#fda4af' : '#fef08a';
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 920);
+  }
+
+  onCharacterTap(part) {
+    return this._handleBodyPartTouch(part);
+  }
+
+  onCharacterPet(part) {
+    const reaction = pickInteractionReaction(part, 'pet');
+    if (!reaction) return;
+
+    this._cancelAutoReturn();
+    this.manualPoseLocked = false;
+
+    const reactionPose = reaction.pose || 'idle';
+    const reactionExpr = reaction.expr || 'bliss';
+    this.setPoseAndSync(reactionPose, false);
+    this.setExprAndSync(reactionExpr);
+
+    if (reaction.microMotion) {
+      this.character.triggerMicroMotion(reaction.microMotion, 1.35);
+    }
+    if (part === 'head') {
+      this.character.triggerHeadNod();
+    }
+
+    this.addAffection('pet');
+    this._renderAiStatus({ state: 'ready', label: '1순위 로컬' });
+    this.speakAndShow(reaction.text);
+
+    this.pendingReturnToIdle = true;
+    this.minReturnAt = Date.now() + 2800;
+    this._scheduleReturnToIdle(4000);
+  }
+
   _handleBodyPartTouch(part) {
-    const meta = TOUCH_PART_META[part];
-    if (!meta) return;
+    const reaction = pickInteractionReaction(part, 'tap');
+    const meta = TOUCH_PART_META[part] || TOUCH_PART_META.waist;
 
     // 기존 자동 복귀·후속 표정 타이머 초기화
     this._cancelAutoReturn();
@@ -210,36 +376,22 @@ class SeheeApp {
     // 1단계: 즉각 움찔(Flinch) 물리 반사 실행
     this.character.triggerTouchFlinch(part);
 
-    // 2단계: 부위별 다양한 반응 포즈·표정 중 직전과 다른 변주 선택
-    const variants = meta.variants && meta.variants.length > 0 ? meta.variants : [meta];
-    let idx = Math.floor(Math.random() * variants.length);
-    if (variants.length > 1 && idx === this.lastTouchVariantIdx[part]) {
-      idx = (idx + 1) % variants.length;
-    }
-    this.lastTouchVariantIdx[part] = idx;
-    const chosen = variants[idx];
-
-    const line = pickTouchDialogue(part);
-    const reactionPose = chosen.pose || meta.pose || 'idle';
-    const reactionExpr = chosen.expr || meta.expr || 'smile';
+    // 2단계: 부위·제스처별 비중복 셔플 큐 리액션(대사 + 확장 감정표현 + 마이크로 모션) 적용
+    const line = reaction?.text || pickTouchDialogue(part);
+    const reactionPose = reaction?.pose || meta.pose || 'idle';
+    const reactionExpr = reaction?.expr || meta.expr || 'smile';
 
     this.setPoseAndSync(reactionPose, false);
     this.setExprAndSync(reactionExpr);
 
-    if (chosen.headNod || meta.headNod) {
+    if (reaction?.microMotion) {
+      this.character.triggerMicroMotion(reaction.microMotion, 1.15);
+    } else if (meta.headNod) {
       this.character.triggerHeadNod();
     }
 
-    const followExpr = chosen.followUpExpr || meta.followUpExpr;
-    if (followExpr) {
-      this.followUpExprTimer = setTimeout(() => {
-        if (this.character.currentExpr === reactionExpr) {
-          this.setExprAndSync(followExpr);
-        }
-      }, meta.followUpDelayMs || 850);
-    }
-
     this.addAffection('touch');
+    this._renderAiStatus({ state: 'ready', label: '1순위 로컬' });
     this.speakAndShow(line);
 
     // 3단계: 터치 반응 후 자연스럽게 기본 대기 자세(idle)로 자동 복귀 예약
@@ -1290,6 +1442,7 @@ class SeheeApp {
     }
 
     if (evalRes.nextTouchAt) this.affectionCooldowns.touch = evalRes.nextTouchAt;
+    if (evalRes.nextPetAt) this.affectionCooldowns.pet = evalRes.nextPetAt;
     if (evalRes.nextChatAt) this.affectionCooldowns.chat = evalRes.nextChatAt;
     if (typeof evalRes.nextLastChatText === 'string') this.lastAffectionChatText = evalRes.nextLastChatText;
     if (evalRes.nextBriefingDate) {
