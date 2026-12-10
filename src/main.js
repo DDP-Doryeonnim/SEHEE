@@ -166,11 +166,13 @@ class SeheeApp {
   _bindAudioUnlock() {
     const unlockOnce = () => {
       this.voice.unlockAudio();
-      window.removeEventListener('pointerdown', unlockOnce);
-      window.removeEventListener('touchstart', unlockOnce);
+      window.removeEventListener('pointerdown', unlockOnce, true);
+      window.removeEventListener('touchstart', unlockOnce, true);
+      window.removeEventListener('click', unlockOnce, true);
     };
-    window.addEventListener('pointerdown', unlockOnce, { passive: true });
-    window.addEventListener('touchstart', unlockOnce, { passive: true });
+    window.addEventListener('pointerdown', unlockOnce, { passive: true, capture: true });
+    window.addEventListener('touchstart', unlockOnce, { passive: true, capture: true });
+    window.addEventListener('click', unlockOnce, { passive: true, capture: true });
   }
 
   /**
@@ -556,6 +558,19 @@ class SeheeApp {
     // 씬 설정 복원
     this.scene3d.setBloom(this.state.bloomEnabled);
     this.scene3d.setMood(this.state.mood);
+
+    // 한국어 자연어 기본 발화 파라미터 1회 보정 (기존 1.18/0.98 미조정 상태 -> 1.06/0.96)
+    try {
+      if (!localStorage.getItem('sehee3d_voice_ko_preset_v1')) {
+        const curV = this.charState?.voice;
+        if (curV && Math.abs((curV.pitch ?? 1.18) - 1.18) < 0.001 && Math.abs((curV.rate ?? 0.98) - 0.98) < 0.001) {
+          this.charState = storage.updateCharacterState({ voice: { pitch: 1.06, rate: 0.96 } });
+        }
+        localStorage.setItem('sehee3d_voice_ko_preset_v1', '1');
+      }
+    } catch {
+      // localStorage 접근 예외 무시
+    }
 
     // 음성 설정 복원
     this.voice.setTtsEnabled(this.state.ttsEnabled);
@@ -1063,25 +1078,42 @@ class SeheeApp {
     });
   }
 
+  _formatKoreanVoiceLabel(voice) {
+    const raw = String(voice?.name || '한국어 음성').trim();
+    const cleaned = raw
+      .replace(/^Microsoft\s+/i, '')
+      .replace(/\s*-\s*Korean\s*\(Korea\)/i, '')
+      .replace(/\s*\(Korea\)/i, '')
+      .trim() || raw;
+    const low = raw.toLowerCase();
+    if (/sunhi|natural|neural|online/.test(low)) return `[고품질 자연] ${cleaned}`;
+    if (/yuna|sora|enhanced|premium/.test(low)) return `[고음질] ${cleaned}`;
+    if (low.includes('google') && (low.includes('한국') || low.includes('korean'))) return '[Google 한국어]';
+    return `${cleaned} (한국어)`;
+  }
+
   _populateVoiceSelect() {
     const sel = $('opt-voice-select');
     if (!sel) return;
     const voices = this.voice.getAvailableVoices();
-    const savedName = this.charState?.voice?.voiceName || '';
+    const savedKey = this.charState?.voice?.voiceName || this.charState?.voice?.voiceURI || '';
 
     sel.innerHTML = '';
-    const autoOpt = document.createElement('option');
-    autoOpt.value = '';
-    autoOpt.textContent = '자동 추천 (캐릭터 기본 여성 음성)';
-    sel.appendChild(autoOpt);
+    const neuralOpt = document.createElement('option');
+    neuralOpt.value = '';
+    neuralOpt.textContent = '[AI 자연음성] 세희 (Neural)';
+    sel.appendChild(neuralOpt);
 
     voices.forEach(v => {
       const opt = document.createElement('option');
       opt.value = v.name;
-      opt.textContent = `${v.name} (${v.lang})`;
+      opt.textContent = this._formatKoreanVoiceLabel(v);
       sel.appendChild(opt);
     });
-    sel.value = savedName;
+
+    // 저장된 값이 한국어 목록에 존재할 때만 선택(과거 외국어 voiceURI 등은 오류 없이 Neural 기본값으로 대체)
+    const matched = voices.find(v => v.name === savedKey || v.voiceURI === savedKey);
+    sel.value = matched ? matched.name : '';
   }
 
   /**
@@ -1194,6 +1226,7 @@ class SeheeApp {
     $('opt-bloom-toggle').checked = Boolean(this.state.bloomEnabled);
     $('opt-ar-toggle').checked = Boolean(this.scene3d.arEnabled);
     $('opt-mood-select').value = this.state.mood || 'day';
+    this._populateVoiceSelect();
 
     const v = this.charState.voice;
     $('opt-pitch').value = v.pitch;

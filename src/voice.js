@@ -228,6 +228,18 @@ export class VoiceOrbRenderer {
   }
 }
 
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function escapeXmlForSsml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 export class VoiceManager {
   constructor({ onTalkingChange, onListenStateChange, onTranscript, onSttError, onUnsupported, onVoicesLoaded } = {}) {
     this.onTalkingChange = onTalkingChange || (() => {});
@@ -247,6 +259,21 @@ export class VoiceManager {
     this.voices = [];
     this._safetyTimer = null;
     this._handsFreeTimer = null;
+    this._speakSeq = 0;
+
+    // 1순위 Neural TTS 공용 HTMLAudioElement (iOS Safari 자동재생 언락 재사용)
+    this.ttsAudio = null;
+    this._ttsBlobUrl = null;
+    this._neuralWs = null;
+    this._neuralCooldownUntil = 0;
+    if (typeof Audio !== 'undefined') {
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.playsInline = true;
+      audio.setAttribute('playsinline', '');
+      audio.setAttribute('webkit-playsinline', '');
+      this.ttsAudio = audio;
+    }
 
     // BGM (선택적 ./assets/audio/bgm.mp3)
     this.bgmAudio = null;
@@ -340,7 +367,7 @@ export class VoiceManager {
   }
 
   /**
-   * 첫 사용자 터치 시 모바일 Safari/Chrome 오디오 & speechSynthesis 언락
+   * 첫 사용자 터치 시 모바일 Safari/Chrome 공용 Audio + AudioContext + speechSynthesis 언락
    */
   unlockAudio() {
     if (this.audioUnlocked) return;
@@ -361,6 +388,30 @@ export class VoiceManager {
       // 무시
     }
 
+    // 공용 HTMLAudioElement iOS Safari 제스처 언락
+    if (this.ttsAudio) {
+      try {
+        this.ttsAudio.muted = true;
+        this.ttsAudio.src = SILENT_WAV_DATA_URI;
+        const p = this.ttsAudio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (this.ttsAudio && this._speakSeq === 0) {
+              this.ttsAudio.pause();
+              this.ttsAudio.currentTime = 0;
+            }
+            if (this.ttsAudio) this.ttsAudio.muted = false;
+          }).catch(() => {
+            if (this.ttsAudio) this.ttsAudio.muted = false;
+          });
+        } else {
+          this.ttsAudio.muted = false;
+        }
+      } catch {
+        this.ttsAudio.muted = false;
+      }
+    }
+
     // 일부 iOS 기기에서 빈 발화로 speechSynthesis 초기화
     try {
       if ('speechSynthesis' in window && !window.speechSynthesis.speaking) {
@@ -378,54 +429,279 @@ export class VoiceManager {
     }
   }
 
+  _isKoreanVoice(voice) {
+    const lang = String(voice?.lang || '').trim().toLowerCase();
+    return lang.startsWith('ko');
+  }
+
+  _getKoreanVoiceRank(voice) {
+    const name = String(voice?.name || '').toLowerCase();
+    if (/sunhi|natural|neural|online/.test(name)) return 0;
+    if (/yuna|sora|enhanced|premium/.test(name)) return 1;
+    if (name.includes('google') && (name.includes('한국') || name.includes('korean'))) return 2;
+    return 3;
+  }
+
+  /**
+   * 한국어(ko-KR/ko_KR) 음성 100% 필터링 및 고품질 우선순위 정렬
+   */
   getAvailableVoices() {
     if ('speechSynthesis' in window && this.voices.length === 0) {
       this.voices = window.speechSynthesis.getVoices() || [];
     }
-    // 한국어 음성 우선 정렬
-    return this.voices.slice().sort((a, b) => {
-      const aKo = a.lang?.toLowerCase().startsWith('ko') ? 0 : 1;
-      const bKo = b.lang?.toLowerCase().startsWith('ko') ? 0 : 1;
-      if (aKo !== bKo) return aKo - bKo;
-      return (a.name || '').localeCompare(b.name || '');
-    });
+    return this.voices
+      .filter(v => this._isKoreanVoice(v))
+      .sort((a, b) => {
+        const ra = this._getKoreanVoiceRank(a);
+        const rb = this._getKoreanVoiceRank(b);
+        if (ra !== rb) return ra - rb;
+        return (a.name || '').localeCompare(b.name || '');
+      });
   }
 
   /**
-   * 캐릭터별 최적 음성 선택
+   * 캐릭터별 최적 한국어 음성 선택 (저장된 외국어 음성/URI는 자동 무시 후 최우선 한국어 음성 대체)
    */
   resolveVoice(voiceProfile, preferredNames = []) {
-    const all = this.getAvailableVoices();
-    if (all.length === 0) return null;
+    const koVoices = this.getAvailableVoices();
+    if (koVoices.length === 0) return null;
 
-    // 1. 사용자가 옵션에서 직접 지정한 목소리
-    if (voiceProfile?.voiceName) {
-      const exact = all.find(v => v.name === voiceProfile.voiceName);
+    // 1. 사용자가 옵션에서 직접 지정한 한국어 목소리 (외국어 voiceURI/이름이면 자동 무시)
+    const savedKey = voiceProfile?.voiceName || voiceProfile?.voiceURI || '';
+    if (savedKey && savedKey !== '__neural__') {
+      const exact = koVoices.find(v => v.name === savedKey || v.voiceURI === savedKey);
       if (exact) return exact;
     }
 
-    // 2. 캐릭터 기본 여성 우선 매칭 리스트
+    // 2. 최고 품질 등급(SunHi/Natural > Yuna/Sora/Enhanced > Google 한국의 > 기타 ko) 우선 유지, 동급 내 preferredNames 매칭
+    const topRank = this._getKoreanVoiceRank(koVoices[0]);
+    const topTierVoices = koVoices.filter(v => this._getKoreanVoiceRank(v) === topRank);
     for (const kw of preferredNames) {
-      const hit = all.find(v => v.name.toLowerCase().includes(kw.toLowerCase()));
+      const hit = topTierVoices.find(v => v.name.toLowerCase().includes(kw.toLowerCase()));
       if (hit) return hit;
     }
+    return topTierVoices[0] || koVoices[0];
+  }
 
-    // 3. 한국어 음성 중 아무거나
-    const ko = all.find(v => (v.lang || '').toLowerCase().startsWith('ko'));
-    return ko || all[0];
+  _sanitizeTtsText(rawText) {
+    let txt = String(rawText || '');
+    // 제어 태그·행동 지문·마크다운·이모지 제거
+    txt = txt
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\([^)]{1,45}\)/g, ' ')
+      .replace(/[*#_`~>|]/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE00-\uFE0F\u200D]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return txt;
+  }
+
+  _setTalking(talking) {
+    const next = Boolean(talking);
+    if (this.isSpeaking === next) return;
+    this.isSpeaking = next;
+    this.onTalkingChange(next);
+  }
+
+  _revokeTtsBlobUrl() {
+    if (this._ttsBlobUrl) {
+      try { URL.revokeObjectURL(this._ttsBlobUrl); } catch {}
+      this._ttsBlobUrl = null;
+    }
   }
 
   /**
-   * TTS 발화 + 실시간 립싱크 구동
+   * 1순위: Edge Neural TTS (ko-KR-SunHiNeural) 합성 (1.5초 타임아웃 · 실패 시 무음 폴백)
    */
-  speak(text, voiceProfile = {}, preferredNames = []) {
-    this.stopSpeaking();
-    clearTimeout(this._handsFreeTimer);
+  async _synthesizeEdgeNeuralBlob(cleanText, timeoutMs = 1500) {
+    if (typeof WebSocket === 'undefined' || typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return null;
+    }
+    if (Date.now() < this._neuralCooldownUntil) {
+      return null;
+    }
 
-    const cleanText = String(text || '').trim();
-    if (!cleanText) return;
+    const reqId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`;
+    const wsUrl =
+      `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1` +
+      `?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4&ConnectionId=${reqId}`;
 
-    if (!this.ttsEnabled || !('speechSynthesis' in window)) {
+    const ssml =
+      `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ko-KR'>` +
+      `<voice name='ko-KR-SunHiNeural'>` +
+      `<prosody pitch='+4Hz' rate='-2%'>${escapeXmlForSsml(cleanText)}</prosody>` +
+      `</voice></speak>`;
+
+    return new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      let ws = null;
+      const audioParts = [];
+
+      const finish = (blob, failedQuickly = false) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this._neuralWs === ws) this._neuralWs = null;
+        try {
+          if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+            ws.close();
+          }
+        } catch {}
+        if (!blob && failedQuickly) {
+          this._neuralCooldownUntil = Date.now() + 60000;
+        }
+        resolve(blob);
+      };
+
+      timer = setTimeout(() => finish(null, true), timeoutMs);
+
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        this._neuralWs = ws;
+      } catch {
+        finish(null, true);
+        return;
+      }
+
+      ws.onopen = () => {
+        if (settled) return;
+        const ts = new Date().toUTCString();
+        const cfg =
+          `X-Timestamp:${ts}\r\n` +
+          `Content-Type:application/json; charset=utf-8\r\n` +
+          `Path:speech.config\r\n\r\n` +
+          `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`;
+        const msg =
+          `X-RequestId:${reqId}\r\n` +
+          `Content-Type:application/ssml+xml\r\n` +
+          `X-Timestamp:${ts}Z\r\n` +
+          `Path:ssml\r\n\r\n` +
+          ssml;
+        try {
+          ws.send(cfg);
+          ws.send(msg);
+        } catch {
+          finish(null, true);
+        }
+      };
+
+      ws.onmessage = event => {
+        if (settled) return;
+        if (typeof event.data === 'string') {
+          if (event.data.includes('Path:turn.end')) {
+            if (audioParts.length > 0) {
+              finish(new Blob(audioParts, { type: 'audio/mpeg' }), false);
+            } else {
+              finish(null, true);
+            }
+          }
+          return;
+        }
+
+        if (event.data instanceof ArrayBuffer) {
+          const bytes = new Uint8Array(event.data);
+          if (bytes.length < 2) return;
+          const headerLen = (bytes[0] << 8) | bytes[1];
+          const audioStart = headerLen + 2;
+          if (audioStart < bytes.length) {
+            audioParts.push(bytes.slice(audioStart));
+          }
+        }
+      };
+
+      ws.onerror = () => finish(null, true);
+      ws.onclose = () => finish(null, audioParts.length === 0);
+    });
+  }
+
+  async _playAudioBlob(blob, volume, seq, estTextLen) {
+    if (!this.ttsAudio || !blob || seq !== this._speakSeq) return false;
+    const audio = this.ttsAudio;
+    this._revokeTtsBlobUrl();
+    const blobUrl = URL.createObjectURL(blob);
+    this._ttsBlobUrl = blobUrl;
+
+    return new Promise(resolve => {
+      let started = false;
+      let cleaned = false;
+
+      const cleanupHandlers = () => {
+        audio.onplaying = null;
+        audio.onended = null;
+        audio.onerror = null;
+      };
+
+      const doneSuccess = () => {
+        if (cleaned) return;
+        cleaned = true;
+        cleanupHandlers();
+        clearTimeout(this._safetyTimer);
+        this._revokeTtsBlobUrl();
+        if (seq === this._speakSeq) {
+          this._setTalking(false);
+          this._scheduleHandsFreeRestart();
+        }
+      };
+
+      const failPlay = () => {
+        if (cleaned) return;
+        cleaned = true;
+        cleanupHandlers();
+        clearTimeout(this._safetyTimer);
+        this._revokeTtsBlobUrl();
+        if (seq === this._speakSeq) {
+          this._setTalking(false);
+        }
+        resolve(false);
+      };
+
+      audio.onplaying = () => {
+        if (seq !== this._speakSeq) {
+          audio.pause();
+          return;
+        }
+        started = true;
+        this._setTalking(true);
+        resolve(true);
+      };
+
+      audio.onended = doneSuccess;
+      audio.onerror = () => {
+        if (started) doneSuccess();
+        else failPlay();
+      };
+
+      audio.muted = false;
+      audio.volume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1.0));
+      audio.src = blobUrl;
+
+      const estMs = Math.max(2600, Math.min(25000, estTextLen * 230 + 2200));
+      this._safetyTimer = setTimeout(() => {
+        if (seq === this._speakSeq && this.isSpeaking && audio.paused) {
+          doneSuccess();
+        }
+      }, estMs);
+
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!started && seq === this._speakSeq && !cleaned) {
+            started = true;
+            this._setTalking(true);
+            resolve(true);
+          }
+        }).catch(() => failPlay());
+      }
+    });
+  }
+
+  _playWebSpeech(cleanText, voiceProfile = {}, preferredNames = [], seq) {
+    if (seq !== this._speakSeq) return;
+    if (!('speechSynthesis' in window)) {
       this._scheduleHandsFreeRestart();
       return;
     }
@@ -434,49 +710,99 @@ export class VoiceManager {
       const u = new SpeechSynthesisUtterance(cleanText);
       const voice = this.resolveVoice(voiceProfile, preferredNames);
       if (voice) u.voice = voice;
-      u.lang = voiceProfile.lang || 'ko-KR';
-      u.pitch = Number.isFinite(voiceProfile.pitch) ? voiceProfile.pitch : 1.18;
-      u.rate = Number.isFinite(voiceProfile.rate) ? voiceProfile.rate : 0.98;
+      u.lang = (voice?.lang && this._isKoreanVoice(voice)) ? voice.lang : 'ko-KR';
+      u.pitch = Number.isFinite(voiceProfile.pitch) ? voiceProfile.pitch : 1.06;
+      u.rate = Number.isFinite(voiceProfile.rate) ? voiceProfile.rate : 0.96;
       u.volume = Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0;
 
       const finish = () => {
         clearTimeout(this._safetyTimer);
-        if (this.isSpeaking) {
-          this.isSpeaking = false;
-          this.onTalkingChange(false);
-        }
+        if (seq !== this._speakSeq) return;
+        this._setTalking(false);
         this._scheduleHandsFreeRestart();
       };
 
       u.onstart = () => {
-        this.isSpeaking = true;
-        this.onTalkingChange(true);
+        if (seq !== this._speakSeq) return;
+        this._setTalking(true);
       };
       u.onend = finish;
       u.onerror = finish;
 
       // 일부 브라우저에서 onstart가 지연되거나 누락되는 경우 즉시 립싱크 보정
-      this.isSpeaking = true;
-      this.onTalkingChange(true);
+      this._setTalking(true);
 
       // 안전 타임아웃 (onend 누락 시 립싱크가 영구히 열려있는 버그 방지)
       const estMs = Math.max(2400, Math.min(22000, cleanText.length * 230 / Math.max(0.5, u.rate) + 1800));
       this._safetyTimer = setTimeout(() => {
-        if (this.isSpeaking && !window.speechSynthesis.speaking) {
+        if (seq === this._speakSeq && this.isSpeaking && !window.speechSynthesis.speaking) {
           finish();
         }
       }, estMs);
 
       window.speechSynthesis.speak(u);
     } catch {
-      this.isSpeaking = false;
-      this.onTalkingChange(false);
+      if (seq === this._speakSeq) {
+        this._setTalking(false);
+      }
     }
   }
 
-  stopSpeaking() {
-    clearTimeout(this._safetyTimer);
+  /**
+   * 2단계 하이브리드 한국어 TTS 발화 + 실시간 립싱크 구동
+   * - 1순위: Edge Neural (ko-KR-SunHiNeural, 1.5초 타임아웃 무음 폴백)
+   * - 2순위: 한국어 내장 Web Speech API (pitch=1.06, rate=0.96 기본 보정)
+   */
+  async speak(text, voiceProfile = {}, preferredNames = []) {
+    const seq = ++this._speakSeq;
+    this._stopActiveAudioOnly();
     clearTimeout(this._handsFreeTimer);
+
+    const cleanText = this._sanitizeTtsText(text);
+    if (!cleanText) return;
+
+    if (!this.ttsEnabled) {
+      this._scheduleHandsFreeRestart();
+      return;
+    }
+
+    const selectedVoiceKey = String(voiceProfile?.voiceName || '').trim();
+    const useNeuralFirst = !selectedVoiceKey || selectedVoiceKey === '__neural__';
+
+    if (useNeuralFirst && this.ttsAudio) {
+      const blob = await this._synthesizeEdgeNeuralBlob(cleanText, 1500);
+      if (seq !== this._speakSeq) return;
+      if (blob) {
+        const played = await this._playAudioBlob(
+          blob,
+          Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0,
+          seq,
+          cleanText.length
+        );
+        if (played || seq !== this._speakSeq) return;
+      }
+    }
+
+    if (seq !== this._speakSeq) return;
+    this._playWebSpeech(cleanText, voiceProfile, preferredNames, seq);
+  }
+
+  _stopActiveAudioOnly() {
+    clearTimeout(this._safetyTimer);
+    if (this._neuralWs) {
+      try { this._neuralWs.close(); } catch {}
+      this._neuralWs = null;
+    }
+    if (this.ttsAudio) {
+      this.ttsAudio.onplaying = null;
+      this.ttsAudio.onended = null;
+      this.ttsAudio.onerror = null;
+      try {
+        this.ttsAudio.pause();
+        this.ttsAudio.currentTime = 0;
+      } catch {}
+    }
+    this._revokeTtsBlobUrl();
     try {
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -484,10 +810,13 @@ export class VoiceManager {
     } catch {
       // 무시
     }
-    if (this.isSpeaking) {
-      this.isSpeaking = false;
-      this.onTalkingChange(false);
-    }
+    this._setTalking(false);
+  }
+
+  stopSpeaking() {
+    this._speakSeq++;
+    clearTimeout(this._handsFreeTimer);
+    this._stopActiveAudioOnly();
   }
 
   startListening() {
