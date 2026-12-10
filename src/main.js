@@ -16,7 +16,7 @@ import {
   getAffectionLevelInfo
 } from './config.js';
 import { getCharacterRoster, getCharacterById } from './characters.js';
-import { pickTouchDialogue, pickFallbackDialogue, EVENT_DIALOGUES } from './dialogues.js';
+import { pickTouchDialogue, EVENT_DIALOGUES } from './dialogues.js';
 import { storage } from './storage.js';
 import { memory } from './memory.js';
 import { Scene3D } from './scene3d.js';
@@ -110,17 +110,18 @@ class SeheeApp {
         this.handleUserInput(text);
       },
       onSttError: code => {
-        if (code === 'mic_denied') {
-          const fb = pickFallbackDialogue('mic_denied', this.charState.personality);
-          this.performResponse(fb.text, fb.pose, fb.expr);
-          this.openKeyboardInput(true);
-        } else {
-          this.showToast('음성 인식을 다시 시도해 주세요.');
+        // 마이크 권한 거부·장치 없음·침묵 등 어떤 오류에서도 자막·TTS·키보드 입력창 강제 팝업 금지
+        console.warn(`[SEHEE Voice] STT 오류 무시 후 standby 복귀: ${code}`);
+        if (!this.aiBusy && !this.voice.isSpeaking) {
+          this._setOrbState('standby');
         }
       },
       onUnsupported: () => {
-        this.showToast('이 브라우저는 음성 인식을 지원하지 않아 키보드 입력창을 열었습니다.');
-        this.openKeyboardInput(true);
+        // 미지원 브라우저에서도 자막·토스트·입력창 강제 오픈 없이 조용히 standby 유지
+        console.warn('[SEHEE Voice] 음성 인식 미지원 — standby 유지');
+        if (!this.aiBusy && !this.voice.isSpeaking) {
+          this._setOrbState('standby');
+        }
       },
       onVoicesLoaded: () => {
         this._populateVoiceSelect();
@@ -545,7 +546,6 @@ class SeheeApp {
       const r = this.miniGame.startWordChain();
       this._renderGameBanner();
       $('modal-assistant').classList.add('hidden');
-      this.openKeyboardInput(true);
       this.performResponse(r.text, r.pose, r.expr);
     });
 
@@ -553,7 +553,6 @@ class SeheeApp {
       const r = this.miniGame.startTwentyQ();
       this._renderGameBanner();
       $('modal-assistant').classList.add('hidden');
-      this.openKeyboardInput(true);
       this.performResponse(r.text, r.pose, r.expr);
     });
 

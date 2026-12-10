@@ -242,6 +242,8 @@ export class VoiceManager {
     this.isListening = false;
     this.isSpeaking = false;
     this.audioUnlocked = false;
+    this._userInitiatedVoice = false;
+    this._micUnavailable = false;
     this.voices = [];
     this._safetyTimer = null;
     this._handsFreeTimer = null;
@@ -312,11 +314,17 @@ export class VoiceManager {
       this.isListening = false;
       this.onListenStateChange(false, '');
       const code = event?.error || 'unknown';
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        this.onSttError('mic_denied');
-      } else if (code !== 'no-speech' && code !== 'aborted') {
-        this.onSttError(code);
+      // 침묵(no-speech) 및 중단(aborted)은 정상 대기 복귀로 처리 (에러·알림·자막·입력창 출력 금지)
+      if (code === 'no-speech' || code === 'aborted') {
+        return;
       }
+      // 마이크 권한 거부·장치 없음 등도 UI/자막/입력창을 강제로 띄우지 않고 경고 로그만 기록
+      if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+        this._micUnavailable = true;
+        clearTimeout(this._handsFreeTimer);
+      }
+      console.warn(`[SEHEE Voice] STT standby fallback (${code})`);
+      this.onSttError(code);
     };
 
     rec.onend = () => {
@@ -485,6 +493,9 @@ export class VoiceManager {
   startListening() {
     this.unlockAudio();
     if (!this.recognition) {
+      this._micUnavailable = true;
+      console.warn('[SEHEE Voice] SpeechRecognition 미지원 환경입니다. standby 유지.');
+      this.onListenStateChange(false, '');
       this.onUnsupported();
       return false;
     }
@@ -494,12 +505,17 @@ export class VoiceManager {
       return false;
     }
 
+    this._userInitiatedVoice = true;
+    this._micUnavailable = false;
+
     // 말하고 있던 중이면 중단 후 듣기 시작
     this.stopSpeaking();
     try {
       this.recognition.start();
       return true;
-    } catch {
+    } catch (err) {
+      console.warn('[SEHEE Voice] STT 시작 실패, standby 유지:', err?.message || err);
+      this.onListenStateChange(false, '');
       return false;
     }
   }
@@ -529,14 +545,17 @@ export class VoiceManager {
   }
 
   _scheduleHandsFreeRestart() {
-    if (!this.handsFree || !this.recognition || this.isListening) return;
+    // 부팅 시 자동 개시 및 마이크 불가 시 반복 재시도 차단 (사용자가 직접 음성을 개시한 세션에서만 작동)
+    if (!this.handsFree || !this._userInitiatedVoice || this._micUnavailable || !this.recognition || this.isListening) {
+      return;
+    }
     clearTimeout(this._handsFreeTimer);
     this._handsFreeTimer = setTimeout(() => {
-      if (this.handsFree && !this.isSpeaking && !this.isListening) {
+      if (this.handsFree && this._userInitiatedVoice && !this._micUnavailable && !this.isSpeaking && !this.isListening) {
         try {
           this.recognition.start();
         } catch {
-          // 무시
+          // 무시하고 standby 유지
         }
       }
     }, 650);
