@@ -1048,11 +1048,34 @@ class SeheeApp {
       this.charState = storage.updateCharacterState({ voice: { volume: val } });
     });
 
-    $('btn-voice-test').addEventListener('click', () => {
-      this.voice.unlockAudio();
+    $('btn-voice-test').addEventListener('click', async () => {
+      // iOS Safari 비동기 Audio 재생을 위해 테스트 클릭 제스처에서 강제 오디오 세션 프라이밍
+      this.voice.unlockAudio(true);
+      const selectedVoiceName = $('opt-voice-select')?.value ?? this.charState.voice.voiceName;
+      if (selectedVoiceName !== this.charState.voice.voiceName) {
+        this.charState = storage.updateCharacterState({ voice: { voiceName: selectedVoiceName } });
+      }
       const sample = `안녕, 나는 ${this.activeChar.name}야! 지금 목소리 어때? 마음에 들어?`;
       this.showSubtitle(sample);
-      this.voice.speak(sample, { ...this.charState.voice, lang: this.activeChar.voice.lang }, this.activeChar.voice.preferredNames);
+      const res = await this.voice.speak(
+        sample,
+        { ...this.charState.voice, voiceName: selectedVoiceName, lang: this.activeChar.voice.lang },
+        this.activeChar.voice.preferredNames
+      );
+      if (res?.engine === 'gemini-tts') {
+        this.showToast(`🔊 ${res.voiceLabel} 재생 중`);
+      } else if (res?.engine === 'webspeech' && res.fallbackReason) {
+        const reasonMap = {
+          no_key: 'API 키 미입력',
+          quota_429: '429 한도 초과(60초 쿨다운)',
+          cooldown_429: '429 쿨다운 중',
+          timeout: '응답 시간 초과',
+          offline: '오프라인',
+          audio_play_blocked: '브라우저 오디오 재생 차단'
+        };
+        const reasonText = reasonMap[res.fallbackReason] || res.fallbackReason;
+        this.showToast(`🔊 기본 내장 음성 폴백 (${reasonText})`);
+      }
     });
 
     // 블룸 · AR · 무드 · BGM

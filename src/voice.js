@@ -519,14 +519,21 @@ export class VoiceManager {
   }
 
   /**
-   * 한국어(ko-KR/ko_KR) 음성 100% 필터링 및 고품질 우선순위 정렬
+   * 한국어(ko-KR/ko_KR) 음성 100% 필터링 · 중복 제거 · 고품질 우선순위 정렬
    */
   getAvailableVoices() {
     if ('speechSynthesis' in window && this.voices.length === 0) {
       this.voices = window.speechSynthesis.getVoices() || [];
     }
+    const seen = new Set();
     return this.voices
-      .filter(v => this._isKoreanVoice(v))
+      .filter(v => {
+        if (!this._isKoreanVoice(v)) return false;
+        const key = String(v.name || v.voiceURI || '').trim().toLowerCase();
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
       .sort((a, b) => {
         const ra = this._getKoreanVoiceRank(a);
         const rb = this._getKoreanVoiceRank(b);
@@ -588,17 +595,19 @@ export class VoiceManager {
 
   /**
    * 1순위: Gemini 2.5 Flash TTS REST API 호출 및 Raw PCM(24kHz 16-bit LE Mono) -> WAV Blob 변환
-   * - API 키 없음 / 429(60초 쿨다운) / 오류 / 8초 타임아웃 시 콘솔 도배·팝업 없이 즉시 null 반환
+   * - API 키 없음 / 429(60초 쿨다운) / 오류 / 8초 타임아웃 시 콘솔 도배·팝업 없이 { blob: null, reason } 반환
    */
   async _synthesizeGeminiTtsBlob(cleanText, voiceName = 'Kore', apiKey = '', seq) {
     const key = String(apiKey || '').trim();
-    if (!key) return null;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-    if (Date.now() < this._geminiTtsCooldownUntil) return null;
+    if (!key) return { blob: null, reason: 'no_key' };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { blob: null, reason: 'offline' };
+    if (Date.now() < this._geminiTtsCooldownUntil) return { blob: null, reason: 'cooldown_429' };
 
     const controller = new AbortController();
     this._geminiTtsAbort = controller;
+    let timedOut = false;
     const timeoutId = setTimeout(() => {
+      timedOut = true;
       try { controller.abort(); } catch {}
     }, GEMINI_TTS_CONFIG.TIMEOUT_MS);
 
@@ -609,7 +618,7 @@ export class VoiceManager {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          contents: [{ parts: [{ text: cleanText }] }],
+          contents: [{ role: 'user', parts: [{ text: cleanText }] }],
           generationConfig: {
             responseModalities: ['AUDIO'],
             speechConfig: {
@@ -621,37 +630,37 @@ export class VoiceManager {
         })
       });
 
-      if (seq !== this._speakSeq) return null;
+      if (seq !== this._speakSeq) return { blob: null, reason: 'aborted' };
 
       if (res.status === 429) {
         this._geminiTtsCooldownUntil = Date.now() + GEMINI_TTS_CONFIG.COOLDOWN_MS;
-        return null;
+        return { blob: null, reason: 'quota_429' };
       }
       if (!res.ok) {
-        return null;
+        return { blob: null, reason: `http_${res.status}` };
       }
 
       const data = await res.json();
-      if (seq !== this._speakSeq) return null;
+      if (seq !== this._speakSeq) return { blob: null, reason: 'aborted' };
 
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const audioPart = parts.find(p => p?.inlineData?.data);
       const inlineData = audioPart?.inlineData;
-      if (!inlineData?.data) return null;
+      if (!inlineData?.data) return { blob: null, reason: 'empty_audio' };
 
       const rawBytes = base64ToUint8Array(inlineData.data);
-      if (!rawBytes || rawBytes.byteLength === 0) return null;
+      if (!rawBytes || rawBytes.byteLength === 0) return { blob: null, reason: 'empty_audio' };
 
       const mime = String(inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000').toLowerCase();
       if (mime.includes('wav') || mime.includes('mpeg') || mime.includes('mp3') || mime.includes('ogg')) {
-        return new Blob([rawBytes], { type: mime });
+        return { blob: new Blob([rawBytes], { type: mime }), reason: null };
       }
 
       const rateMatch = mime.match(/rate=(\d+)/);
       const sampleRate = rateMatch ? Math.max(8000, Math.min(96000, Number(rateMatch[1]) || 24000)) : 24000;
-      return pcm16ToWavBlob(rawBytes, sampleRate, 1, 16);
+      return { blob: pcm16ToWavBlob(rawBytes, sampleRate, 1, 16), reason: null };
     } catch {
-      return null;
+      return { blob: null, reason: timedOut ? 'timeout' : 'network_error' };
     } finally {
       clearTimeout(timeoutId);
       if (this._geminiTtsAbort === controller) {
@@ -836,11 +845,11 @@ export class VoiceManager {
     clearTimeout(this._handsFreeTimer);
 
     const cleanText = this._sanitizeTtsText(text);
-    if (!cleanText) return;
+    if (!cleanText) return { ok: false, engine: 'none', voiceLabel: '', fallbackReason: 'empty' };
 
     if (!this.ttsEnabled) {
       this._scheduleHandsFreeRestart();
-      return;
+      return { ok: false, engine: 'disabled', voiceLabel: '', fallbackReason: 'disabled' };
     }
 
     const selectedVoiceKey = String(voiceProfile?.voiceName || '').trim();
@@ -848,26 +857,38 @@ export class VoiceManager {
       selectedVoiceKey === 'system:auto' ||
       (selectedVoiceKey && !selectedVoiceKey.startsWith('gemini-tts:') && selectedVoiceKey !== '__neural__');
 
+    let fallbackReason = null;
+
     if (!isSystemExplicit && this.ttsAudio) {
       const apiKey = String(voiceProfile?.apiKey ?? this.getApiKey() ?? '').trim();
-      if (apiKey && Date.now() >= this._geminiTtsCooldownUntil) {
-        const geminiVoice = selectedVoiceKey === 'gemini-tts:Aoede' ? 'Aoede' : 'Kore';
-        const wavBlob = await this._synthesizeGeminiTtsBlob(cleanText, geminiVoice, apiKey, seq);
-        if (seq !== this._speakSeq) return;
-        if (wavBlob) {
-          const played = await this._playAudioBlob(
-            wavBlob,
-            Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0,
-            seq,
-            cleanText.length
-          );
-          if (played || seq !== this._speakSeq) return;
+      const geminiVoice = selectedVoiceKey === 'gemini-tts:Aoede' ? 'Aoede' : 'Kore';
+      const synth = await this._synthesizeGeminiTtsBlob(cleanText, geminiVoice, apiKey, seq);
+      if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '', fallbackReason: 'aborted' };
+
+      if (synth?.blob) {
+        const played = await this._playAudioBlob(
+          synth.blob,
+          Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0,
+          seq,
+          cleanText.length
+        );
+        if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '', fallbackReason: 'aborted' };
+        if (played) {
+          return { ok: true, engine: 'gemini-tts', voiceLabel: `Gemini 2.5 TTS (${geminiVoice})`, fallbackReason: null };
         }
+        fallbackReason = 'audio_play_blocked';
+      } else {
+        fallbackReason = synth?.reason || 'unknown';
       }
     }
 
-    if (seq !== this._speakSeq) return;
+    if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '', fallbackReason: 'aborted' };
     this._playWebSpeech(cleanText, voiceProfile, preferredNames, seq);
+    const resolved = this.resolveVoice(voiceProfile, preferredNames);
+    const label = this._isIOSDevice() && (!isSystemExplicit || selectedVoiceKey === 'system:auto')
+      ? 'iOS 시스템 한국어(유나)'
+      : (resolved?.name || '기기 내장 한국어');
+    return { ok: true, engine: 'webspeech', voiceLabel: label, fallbackReason };
   }
 
   _stopActiveAudioOnly() {
