@@ -7,7 +7,6 @@
 import {
   APP_CONSTANTS,
   OUTFIT_LIST,
-  OUTFIT_TINTS,
   PERSONALITY_PRESETS,
   TOUCH_PART_META,
   MOOD_PRESETS,
@@ -551,7 +550,6 @@ class SeheeApp {
       this.charState = storage.updateCharacterState({ outfit: validOutfit });
     }
     this.character.setOutfit(this.charState.outfit);
-    this.character.setOutfitTint(this.charState.tint);
     this.character.applyCharacterSpec(this.activeChar);
 
     // 씬 설정 복원
@@ -1228,6 +1226,7 @@ class SeheeApp {
 
   _renderDressroom() {
     const outfitWrap = $('dressroom-outfits');
+    if (!outfitWrap) return;
     outfitWrap.innerHTML = '';
     OUTFIT_LIST.forEach(item => {
       const btn = document.createElement('button');
@@ -1240,24 +1239,6 @@ class SeheeApp {
         this._renderDressroom();
       });
       outfitWrap.appendChild(btn);
-    });
-
-    const tintWrap = $('dressroom-tints');
-    tintWrap.innerHTML = '';
-    OUTFIT_TINTS.forEach(t => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tint-chip' + (this.charState.tint === t.id ? ' active' : '');
-      btn.innerHTML = `<span class="tint-swatch" style="background:${t.swatch}"></span><span>${t.label}</span>`;
-      btn.addEventListener('click', () => {
-        this.charState = storage.updateCharacterState({ tint: t.id });
-        this.character.setOutfitTint(t.id);
-        this._renderDressroom();
-        if (this.charState.outfit === 'mannequin' && t.id !== 'default') {
-          this.showToast('캐주얼·드레스·오피스룩·비키니 의상을 선택하면 틴트가 적용됩니다.');
-        }
-      });
-      tintWrap.appendChild(btn);
     });
   }
 
@@ -1446,11 +1427,6 @@ class SeheeApp {
       case 'set_outfit':
         this.charState = storage.updateCharacterState({ outfit: cmd.outfit });
         this.character.setOutfit(cmd.outfit);
-        this._renderDressroom();
-        break;
-      case 'set_tint':
-        this.charState = storage.updateCharacterState({ tint: cmd.tint });
-        this.character.setOutfitTint(cmd.tint);
         this._renderDressroom();
         break;
       case 'set_mood':
