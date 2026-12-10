@@ -254,6 +254,9 @@ export class VoiceManager {
     this.isListening = false;
     this.isSpeaking = false;
     this.audioUnlocked = false;
+    this._needsSessionReunlock = true;
+    this._sessionAudioCtx = null;
+    this._silentChannelTimer = null;
     this._userInitiatedVoice = false;
     this._micUnavailable = false;
     this.voices = [];
@@ -366,18 +369,37 @@ export class VoiceManager {
     return Boolean(this.recognition);
   }
 
-  /**
-   * 첫 사용자 터치 시 모바일 Safari/Chrome 공용 Audio + AudioContext + speechSynthesis 언락
-   */
-  unlockAudio() {
-    if (this.audioUnlocked) return;
-    this.audioUnlocked = true;
+  _isIOSDevice() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isClassicIOS = /iPad|iPhone|iPod/.test(ua);
+    const isIPadOS = navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+    return isClassicIOS || isIPadOS;
+  }
+
+  markNeedsReunlock() {
+    this._needsSessionReunlock = true;
+  }
+
+  _activateMediaAudioSession() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession) {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch {
+      // iOS 17 미만 등 미지원 환경 무시
+    }
 
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
-        const ctx = new AudioCtx();
-        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        if (!this._sessionAudioCtx || this._sessionAudioCtx.state === 'closed') {
+          this._sessionAudioCtx = new AudioCtx();
+        }
+        const ctx = this._sessionAudioCtx;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
         const buf = ctx.createBuffer(1, 1, 22050);
         const src = ctx.createBufferSource();
         src.buffer = buf;
@@ -387,29 +409,50 @@ export class VoiceManager {
     } catch {
       // 무시
     }
+  }
 
-    // 공용 HTMLAudioElement iOS Safari 제스처 언락
-    if (this.ttsAudio) {
-      try {
-        this.ttsAudio.muted = true;
-        this.ttsAudio.src = SILENT_WAV_DATA_URI;
-        const p = this.ttsAudio.play();
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            if (this.ttsAudio && this._speakSeq === 0) {
-              this.ttsAudio.pause();
-              this.ttsAudio.currentTime = 0;
+  _pulseSilentWavChannel() {
+    if (!this.ttsAudio) return;
+    clearTimeout(this._silentChannelTimer);
+    try {
+      const seqSnap = this._speakSeq;
+      this.ttsAudio.onplaying = null;
+      this.ttsAudio.onended = null;
+      this.ttsAudio.onerror = null;
+      this.ttsAudio.muted = false;
+      this.ttsAudio.volume = 1.0;
+      this.ttsAudio.src = SILENT_WAV_DATA_URI;
+      const p = this.ttsAudio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          this._silentChannelTimer = setTimeout(() => {
+            if (this.ttsAudio && this._speakSeq === seqSnap && !this._ttsBlobUrl) {
+              try {
+                this.ttsAudio.pause();
+                this.ttsAudio.currentTime = 0;
+              } catch {}
             }
-            if (this.ttsAudio) this.ttsAudio.muted = false;
-          }).catch(() => {
-            if (this.ttsAudio) this.ttsAudio.muted = false;
-          });
-        } else {
-          this.ttsAudio.muted = false;
-        }
-      } catch {
-        this.ttsAudio.muted = false;
+          }, 90);
+        }).catch(() => {});
       }
+    } catch {
+      // 무시
+    }
+  }
+
+  /**
+   * 첫 사용자 터치 또는 백그라운드 복귀 후 인터랙션 시 모바일 Safari/Chrome 미디어 오디오 세션(무음 스위치 우회) & speechSynthesis 언락
+   */
+  unlockAudio(force = false) {
+    if (this.audioUnlocked && !this._needsSessionReunlock && !force) return;
+    this.audioUnlocked = true;
+    this._needsSessionReunlock = false;
+
+    this._activateMediaAudioSession();
+
+    // 공용 HTMLAudioElement로 무음 WAV(언뮤트 상태) 재생 -> iOS 미디어(playback) 오디오 채널 고정
+    if (this.ttsAudio && !this.isSpeaking) {
+      this._pulseSilentWavChannel();
     }
 
     // 일부 iOS 기기에서 빈 발화로 speechSynthesis 초기화
@@ -707,13 +750,41 @@ export class VoiceManager {
     }
 
     try {
+      // iOS 무음·진동 스위치 우회: speechSynthesis 발화 직전 미디어 오디오 세션 활성화
+      this._activateMediaAudioSession();
+      this._pulseSilentWavChannel();
+
       const u = new SpeechSynthesisUtterance(cleanText);
-      const voice = this.resolveVoice(voiceProfile, preferredNames);
-      if (voice) u.voice = voice;
-      u.lang = (voice?.lang && this._isKoreanVoice(voice)) ? voice.lang : 'ko-KR';
-      u.pitch = Number.isFinite(voiceProfile.pitch) ? voiceProfile.pitch : 1.06;
-      u.rate = Number.isFinite(voiceProfile.rate) ? voiceProfile.rate : 0.96;
-      u.volume = Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0;
+      const isIOS = this._isIOSDevice();
+      const selectedKey = String(voiceProfile?.voiceName || voiceProfile?.voiceURI || '').trim();
+      const useIOSSystemDefault =
+        isIOS && (!selectedKey || selectedKey === '__neural__' || /yuna|유나/i.test(selectedKey));
+
+      if (useIOSSystemDefault) {
+        // iOS 기본 / 유나 선택 상태: voice 미할당 + ko-KR만 지정하여 iOS 시스템 '유나(프리미엄)' 연동
+        u.voice = null;
+        u.lang = 'ko-KR';
+        const rawPitch = voiceProfile?.pitch;
+        const rawRate = voiceProfile?.rate;
+        const isDefaultPitch =
+          !Number.isFinite(rawPitch) ||
+          Math.abs(rawPitch - 1.06) < 0.001 ||
+          Math.abs(rawPitch - 1.18) < 0.001;
+        const isDefaultRate =
+          !Number.isFinite(rawRate) ||
+          Math.abs(rawRate - 0.96) < 0.001 ||
+          Math.abs(rawRate - 0.98) < 0.001;
+        u.pitch = isDefaultPitch ? 1.0 : rawPitch;
+        u.rate = isDefaultRate ? 1.0 : rawRate;
+        u.volume = Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0;
+      } else {
+        const voice = this.resolveVoice(voiceProfile, preferredNames);
+        if (voice) u.voice = voice;
+        u.lang = (voice?.lang && this._isKoreanVoice(voice)) ? voice.lang : 'ko-KR';
+        u.pitch = Number.isFinite(voiceProfile.pitch) ? voiceProfile.pitch : 1.06;
+        u.rate = Number.isFinite(voiceProfile.rate) ? voiceProfile.rate : 0.96;
+        u.volume = Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0;
+      }
 
       const finish = () => {
         clearTimeout(this._safetyTimer);
@@ -789,6 +860,7 @@ export class VoiceManager {
 
   _stopActiveAudioOnly() {
     clearTimeout(this._safetyTimer);
+    clearTimeout(this._silentChannelTimer);
     if (this._neuralWs) {
       try { this._neuralWs.close(); } catch {}
       this._neuralWs = null;

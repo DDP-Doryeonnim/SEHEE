@@ -164,15 +164,33 @@ class SeheeApp {
   }
 
   _bindAudioUnlock() {
+    let armed = false;
     const unlockOnce = () => {
-      this.voice.unlockAudio();
+      this.voice.unlockAudio(true);
+      disarm();
+    };
+    const arm = () => {
+      if (armed) return;
+      armed = true;
+      window.addEventListener('pointerdown', unlockOnce, { passive: true, capture: true });
+      window.addEventListener('touchstart', unlockOnce, { passive: true, capture: true });
+      window.addEventListener('click', unlockOnce, { passive: true, capture: true });
+    };
+    const disarm = () => {
+      if (!armed) return;
+      armed = false;
       window.removeEventListener('pointerdown', unlockOnce, true);
       window.removeEventListener('touchstart', unlockOnce, true);
       window.removeEventListener('click', unlockOnce, true);
     };
-    window.addEventListener('pointerdown', unlockOnce, { passive: true, capture: true });
-    window.addEventListener('touchstart', unlockOnce, { passive: true, capture: true });
-    window.addEventListener('click', unlockOnce, { passive: true, capture: true });
+
+    arm();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        this.voice.markNeedsReunlock();
+        arm();
+      }
+    });
   }
 
   /**
