@@ -505,20 +505,49 @@ export const PERSONALITY_PRESETS = {
 };
 
 /**
- * 호감도 레벨 테이블 (Lv.1 ~ Lv.10)
+ * 이전 호감도 레벨 테이블 (v1 -> v2 마이그레이션 강등 방지용)
+ */
+export const LEGACY_AFFECTION_LEVELS = [
+  { level: 1, minPoints: 0 },
+  { level: 2, minPoints: 10 },
+  { level: 3, minPoints: 25 },
+  { level: 4, minPoints: 45 },
+  { level: 5, minPoints: 70 },
+  { level: 6, minPoints: 100 },
+  { level: 7, minPoints: 140 },
+  { level: 8, minPoints: 190 },
+  { level: 9, minPoints: 250 },
+  { level: 10, minPoints: 320 }
+];
+
+/**
+ * 호감도 레벨 테이블 (Lv.1 ~ Lv.10, 상위 레벨 점진적 난이도 상승 곡선 v2)
  */
 export const AFFECTION_LEVELS = [
   { level: 1, minPoints: 0, title: '첫 만남' },
-  { level: 2, minPoints: 10, title: '조금 친해진 사이' },
-  { level: 3, minPoints: 25, title: '편안한 친구' },
-  { level: 4, minPoints: 45, title: '자주 찾는 파트너' },
-  { level: 5, minPoints: 70, title: '다정한 단짝' },
-  { level: 6, minPoints: 100, title: '특별한 존재' },
-  { level: 7, minPoints: 140, title: '마음이 통하는 사이' },
-  { level: 8, minPoints: 190, title: '깊은 신뢰' },
-  { level: 9, minPoints: 250, title: '소중한 동반자' },
-  { level: 10, minPoints: 320, title: '영원한 소울메이트' }
+  { level: 2, minPoints: 20, title: '조금 친해진 사이' },
+  { level: 3, minPoints: 60, title: '편안한 친구' },
+  { level: 4, minPoints: 130, title: '자주 찾는 파트너' },
+  { level: 5, minPoints: 240, title: '다정한 단짝' },
+  { level: 6, minPoints: 400, title: '특별한 존재' },
+  { level: 7, minPoints: 630, title: '마음이 통하는 사이' },
+  { level: 8, minPoints: 950, title: '깊은 신뢰' },
+  { level: 9, minPoints: 1400, title: '소중한 동반자' },
+  { level: 10, minPoints: 2000, title: '영원한 소울메이트' }
 ];
+
+/**
+ * 기존 v1 누적 포인트를 v2 곡선으로 강등 없이 보정 마이그레이션
+ */
+export function migrateLegacyAffectionPoints(oldPoints = 0) {
+  const pts = Math.max(0, Number(oldPoints) || 0);
+  let legacyLevel = 1;
+  for (const row of LEGACY_AFFECTION_LEVELS) {
+    if (pts >= row.minPoints) legacyLevel = row.level;
+  }
+  const targetRow = AFFECTION_LEVELS.find(r => r.level === legacyLevel) || AFFECTION_LEVELS[0];
+  return Math.max(pts, targetRow.minPoints);
+}
 
 /**
  * 포인트로 호감도 레벨 정보 계산
@@ -542,4 +571,95 @@ export function getAffectionLevelInfo(points = 0) {
     nextPoints: next ? next.minPoints : current.minPoints,
     progress
   };
+}
+
+/**
+ * 호감도 파밍 차단 규칙 상수 (출처별 쿨다운 · 보상 포인트)
+ */
+export const AFFECTION_RULES = {
+  TOUCH_COOLDOWN_MS: 30000,       // Lv.1~4 터치 호감도 30초 쿨다운 (+1)
+  TOUCH_HIGH_LV_THRESHOLD: 5,     // Lv.5 이상부터 터치 쿨다운 60초 적용
+  TOUCH_HIGH_LV_COOLDOWN_MS: 60000,
+  CHAT_COOLDOWN_MS: 20000,        // 일반/심화 대화·비전 20초 쿨다운
+  TOUCH_DELTA: 1,
+  CHAT_LIGHT_DELTA: 1,
+  CHAT_DEEP_DELTA: 2,
+  VISION_DELTA: 2,
+  BRIEFING_DAILY_DELTA: 3,
+  POMO_TEST_DELTA: 1,             // 1분 테스트 완주
+  POMO_SHORT_DELTA: 4,            // 5분 이상 완주
+  POMO_FULL_DELTA: 8              // 25분 이상 완주
+};
+
+/**
+ * 로컬 달력 기준 날짜 키(YYYY-MM-DD) 반환
+ */
+export function getLocalDateKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 출처·쿨다운·중복 입력·일일 제한을 판별해 실제 부여할 호감도 포인트 계산
+ */
+export function evaluateAffectionGain({
+  source,
+  meta = {},
+  currentLevel = 1,
+  now = Date.now(),
+  cooldowns = { touch: 0, chat: 0 },
+  lastChatText = '',
+  lastBriefingDate = '',
+  todayStr = getLocalDateKey(new Date(now))
+} = {}) {
+  switch (source) {
+    case 'touch': {
+      const cd = currentLevel >= AFFECTION_RULES.TOUCH_HIGH_LV_THRESHOLD
+        ? AFFECTION_RULES.TOUCH_HIGH_LV_COOLDOWN_MS
+        : AFFECTION_RULES.TOUCH_COOLDOWN_MS;
+      if (cooldowns.touch > 0 && (now - cooldowns.touch) < cd) {
+        return { delta: 0, reason: 'touch_cooldown' };
+      }
+      return { delta: AFFECTION_RULES.TOUCH_DELTA, reason: 'ok', nextTouchAt: now };
+    }
+    case 'local_cmd':
+      return { delta: 0, reason: 'local_cmd_no_gain' };
+    case 'chat_light':
+    case 'chat_deep': {
+      const normalized = String(meta.text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!normalized || normalized === lastChatText) {
+        return { delta: 0, reason: 'duplicate_chat' };
+      }
+      if (cooldowns.chat > 0 && (now - cooldowns.chat) < AFFECTION_RULES.CHAT_COOLDOWN_MS) {
+        return { delta: 0, reason: 'chat_cooldown' };
+      }
+      const delta = source === 'chat_deep'
+        ? AFFECTION_RULES.CHAT_DEEP_DELTA
+        : AFFECTION_RULES.CHAT_LIGHT_DELTA;
+      return { delta, reason: 'ok', nextChatAt: now, nextLastChatText: normalized };
+    }
+    case 'vision': {
+      if (cooldowns.chat > 0 && (now - cooldowns.chat) < AFFECTION_RULES.CHAT_COOLDOWN_MS) {
+        return { delta: 0, reason: 'vision_cooldown' };
+      }
+      return { delta: AFFECTION_RULES.VISION_DELTA, reason: 'ok', nextChatAt: now };
+    }
+    case 'briefing': {
+      if (lastBriefingDate && lastBriefingDate === todayStr) {
+        return { delta: 0, reason: 'briefing_daily_limit' };
+      }
+      return { delta: AFFECTION_RULES.BRIEFING_DAILY_DELTA, reason: 'ok', nextBriefingDate: todayStr };
+    }
+    case 'pomodoro': {
+      const mins = Number(meta.minutes) || 0;
+      const delta = mins >= 25
+        ? AFFECTION_RULES.POMO_FULL_DELTA
+        : (mins >= 5 ? AFFECTION_RULES.POMO_SHORT_DELTA : AFFECTION_RULES.POMO_TEST_DELTA);
+      return { delta, reason: 'ok' };
+    }
+    default:
+      return { delta: 0, reason: 'unknown_source' };
+  }
 }

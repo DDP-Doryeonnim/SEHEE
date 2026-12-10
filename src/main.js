@@ -13,7 +13,9 @@ import {
   MOOD_PRESETS,
   MOOD_ORDER,
   getFreeModelTier,
-  getAffectionLevelInfo
+  getAffectionLevelInfo,
+  evaluateAffectionGain,
+  getLocalDateKey
 } from './config.js';
 import { getCharacterRoster, getCharacterById } from './characters.js';
 import { pickTouchDialogue, EVENT_DIALOGUES } from './dialogues.js';
@@ -46,6 +48,9 @@ class SeheeApp {
     this.pointerDownPos = null;
     this.manualLipsyncTest = false;
     this.aiBusy = false;
+    this.affectionCooldowns = { touch: 0, chat: 0 };
+    this.lastAffectionChatText = '';
+    this.levelPulseTimer = null;
 
     this._initCore();
     this._initUI();
@@ -143,14 +148,14 @@ class SeheeApp {
             ? '타이머가 일시정지되었어요.'
             : '집중 진행 중! 세희가 옆에서 조용히 함께하고 있어요.';
         } else {
-          $('pomo-modal-status').textContent = '집중 시간을 선택하면 세희가 옆에서 함께 집중해 줘요. (완료 시 호감도 +5)';
+          $('pomo-modal-status').textContent = '집중 시간을 선택하면 세희가 옆에서 함께 집중해 줘요. (완료 시 1분 +1 / 5~15분 +4 / 25분 +8)';
         }
       },
-      onComplete: () => {
+      onComplete: minutes => {
         const msg = EVENT_DIALOGUES.pomodoroDone[Math.floor(Math.random() * EVENT_DIALOGUES.pomodoroDone.length)];
-        this.addAffection(5);
+        const gained = this.addAffection('pomodoro', { minutes });
         this.performResponse(msg, 'dance', 'happy');
-        this.showToast('🎉 포모도로 완료! 호감도 +5');
+        this.showToast(`🎉 포모도로 완료! 호감도 +${gained}`);
       }
     });
   }
@@ -234,7 +239,7 @@ class SeheeApp {
       }, meta.followUpDelayMs || 850);
     }
 
-    this.addAffection(meta.affectionDelta || 1);
+    this.addAffection('touch');
     this.speakAndShow(line);
 
     // 3단계: 터치 반응 후 자연스럽게 기본 대기 자세(idle)로 자동 복귀 예약
@@ -298,7 +303,6 @@ class SeheeApp {
     this._renderMemoryLists();
     this._syncOptionsForm();
     this._syncMoodButtons();
-    $('subtitle-speaker').textContent = this.activeChar.name;
   }
 
   _initUI() {
@@ -1258,18 +1262,66 @@ class SeheeApp {
     });
   }
 
-  addAffection(delta) {
+  /**
+   * 호감도 획득 (출처별 쿨다운 · 도배 차단 · 일일 제한 · 실제 레벨업 시 펄스 연출)
+   * @param {'touch'|'local_cmd'|'chat_light'|'chat_deep'|'vision'|'briefing'|'pomodoro'} source
+   * @param {object} meta
+   * @returns {number} 실제 증가한 호감도 포인트
+   */
+  addAffection(source, meta = {}) {
     const prevInfo = getAffectionLevelInfo(this.charState.affection);
-    const nextPts = storage.addAffection(delta, this.activeChar.id);
+    const now = Date.now();
+    const todayStr = getLocalDateKey(new Date(now));
+    const curState = storage.getState();
+
+    const evalRes = evaluateAffectionGain({
+      source,
+      meta,
+      currentLevel: prevInfo.level,
+      now,
+      cooldowns: this.affectionCooldowns,
+      lastChatText: this.lastAffectionChatText,
+      lastBriefingDate: curState.lastBriefingDate || '',
+      todayStr
+    });
+
+    if (!evalRes || evalRes.delta <= 0) {
+      return 0;
+    }
+
+    if (evalRes.nextTouchAt) this.affectionCooldowns.touch = evalRes.nextTouchAt;
+    if (evalRes.nextChatAt) this.affectionCooldowns.chat = evalRes.nextChatAt;
+    if (typeof evalRes.nextLastChatText === 'string') this.lastAffectionChatText = evalRes.nextLastChatText;
+    if (evalRes.nextBriefingDate) {
+      storage.update({ lastBriefingDate: evalRes.nextBriefingDate });
+      this.state = storage.getState();
+    }
+
+    const nextPts = storage.addAffection(evalRes.delta, this.activeChar.id);
     this.charState = storage.getCharacterState(this.activeChar.id);
     const nextInfo = getAffectionLevelInfo(nextPts);
     this._renderAffection();
 
     if (nextInfo.level > prevInfo.level) {
+      this._triggerLevelUpPulse();
       const msg = EVENT_DIALOGUES.levelUp(nextInfo.level, nextInfo.title);
       this.showToast(`💖 호감도 레벨 업! Lv.${nextInfo.level} ${nextInfo.title}`);
       setTimeout(() => this.performResponse(msg, 'dance', 'happy'), 1200);
     }
+
+    return evalRes.delta;
+  }
+
+  _triggerLevelUpPulse() {
+    const badge = $('affection-badge');
+    if (!badge) return;
+    badge.classList.remove('level-up-pulse');
+    void badge.offsetWidth;
+    badge.classList.add('level-up-pulse');
+    clearTimeout(this.levelPulseTimer);
+    this.levelPulseTimer = setTimeout(() => {
+      badge.classList.remove('level-up-pulse');
+    }, 1800);
   }
 
   openKeyboardInput(open) {
@@ -1286,8 +1338,9 @@ class SeheeApp {
 
   showSubtitle(text) {
     const bubble = $('subtitle-bubble');
-    $('subtitle-speaker').textContent = this.activeChar.name;
-    $('subtitle-text').textContent = text;
+    const textEl = $('subtitle-text');
+    if (!bubble || !textEl) return;
+    textEl.textContent = text;
     bubble.classList.remove('hidden', 'fading');
 
     clearTimeout(this.subtitleTimer);
@@ -1381,6 +1434,7 @@ class SeheeApp {
     this.showToast('브리핑 정보를 가져오고 있어요...');
     const briefing = await generateBriefing();
     this._renderBriefingCard(briefing);
+    this.addAffection('briefing');
     this.performResponse(briefing.speech, 'bow', 'smile');
   }
 
@@ -1426,7 +1480,11 @@ class SeheeApp {
 
     if (toolResult && toolResult.handled) {
       this._renderGameBanner();
-      this.addAffection(1);
+      if (toolResult.type === 'briefing') {
+        this.addAffection('briefing');
+      } else {
+        this.addAffection('local_cmd');
+      }
       this._renderAiStatus({ state: 'ready', label: '1순위 로컬' });
       this.performResponse(
         toolResult.text,
@@ -1452,7 +1510,10 @@ class SeheeApp {
         memoryContext: memory.buildPromptContext()
       });
 
-      this.addAffection(result.isFallback ? 0 : 1);
+      if (!result.isFallback) {
+        const affSource = result.tier === 3 ? 'chat_deep' : 'chat_light';
+        this.addAffection(affSource, { text });
+      }
       this.performResponse(result.text, result.pose, result.expr, result.motion || null);
     } finally {
       this.aiBusy = false;
@@ -1498,7 +1559,9 @@ class SeheeApp {
           'smile'
         );
       } else {
-        this.addAffection(result.isFallback ? 0 : 2);
+        if (!result.isFallback) {
+          this.addAffection('vision');
+        }
         this.performResponse(result.text, result.pose, result.expr);
       }
     } finally {

@@ -4,10 +4,11 @@
  * - 그래픽(블룸), 무드 조명, TTS ON/OFF, 핸즈프리, BGM 볼륨, 장기 기억
  */
 
-import { APP_CONSTANTS } from './config.js';
+import { APP_CONSTANTS, migrateLegacyAffectionPoints } from './config.js';
 import { getCharacterById } from './characters.js';
 
 const STORAGE_KEY = 'sehee3d_state_v1';
+const AFFECTION_CURVE_VERSION = 2;
 
 function createDefaultCharacterState(charId) {
   const char = getCharacterById(charId);
@@ -28,6 +29,7 @@ function createDefaultCharacterState(charId) {
 function createDefaultState() {
   const defaultCharId = APP_CONSTANTS.DEFAULT_CHARACTER_ID;
   return {
+    affectionCurveVersion: AFFECTION_CURVE_VERSION,
     apiKey: '',
     model: APP_CONSTANTS.DEFAULT_MODEL,
     activeCharacterId: defaultCharId,
@@ -36,6 +38,7 @@ function createDefaultState() {
     bloomEnabled: false,
     mood: 'day',
     bgmVolume: 0,
+    lastBriefingDate: '',
     characters: {
       [defaultCharId]: createDefaultCharacterState(defaultCharId)
     },
@@ -63,7 +66,9 @@ class StorageManager {
   _load() {
     const fallback = createDefaultState();
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const ls = globalThis?.localStorage;
+      if (!ls) return fallback;
+      const raw = ls.getItem(STORAGE_KEY);
       if (!raw) return fallback;
       const parsed = safeParse(raw);
       if (!parsed || typeof parsed !== 'object') return fallback;
@@ -101,6 +106,24 @@ class StorageManager {
           voice: { ...def.voice, ...(merged.characters[cid].voice || {}) }
         };
       }
+
+      // 기존 v1 호감도 사용자 강등 방지 1회 마이그레이션 (affectionCurveVersion: 2)
+      const needsMigration = parsed.affectionCurveVersion !== AFFECTION_CURVE_VERSION;
+      if (needsMigration) {
+        Object.keys(merged.characters).forEach(k => {
+          const cObj = merged.characters[k];
+          if (cObj && typeof cObj === 'object') {
+            cObj.affection = migrateLegacyAffectionPoints(cObj.affection || 0);
+          }
+        });
+        merged.affectionCurveVersion = AFFECTION_CURVE_VERSION;
+        try {
+          ls.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // 무시
+        }
+      }
+
       return merged;
     } catch {
       return fallback;
@@ -109,7 +132,7 @@ class StorageManager {
 
   _save() {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      globalThis?.localStorage?.setItem(STORAGE_KEY, JSON.stringify(this.state));
     } catch {
       // 프라이빗 브라우징/할당량 초과 시 조용히 무시
     }
@@ -166,7 +189,7 @@ class StorageManager {
 
   resetAll() {
     try {
-      window.localStorage.removeItem(STORAGE_KEY);
+      globalThis?.localStorage?.removeItem(STORAGE_KEY);
     } catch {
       // 무시
     }
