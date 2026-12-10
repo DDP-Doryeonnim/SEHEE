@@ -19,6 +19,18 @@ export const APP_CONSTANTS = {
   BGM_URL: './assets/audio/bgm.mp3'
 };
 
+export const GEMINI_TTS_CONFIG = {
+  MODEL: 'gemini-2.5-flash-preview-tts',
+  ENDPOINT: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent',
+  TIMEOUT_MS: 8000,
+  COOLDOWN_MS: 60000,
+  DEFAULT_VOICE_KEY: 'gemini-tts:Kore',
+  VOICES: [
+    { key: 'gemini-tts:Kore', voiceName: 'Kore', label: '[AI 성우] 세희 - 차분·다정 (Gemini 2.5 TTS)' },
+    { key: 'gemini-tts:Aoede', voiceName: 'Aoede', label: '[AI 성우] 세희 - 밝고 상냥 (Gemini 2.5 TTS)' }
+  ]
+};
+
 /**
  * 무료 전용 모델 정책 (유료 전용·비대화 모델 원천 차단 + 2순위 경량 / 3순위 심화 분류)
  */

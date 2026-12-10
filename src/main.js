@@ -6,6 +6,7 @@
 
 import {
   APP_CONSTANTS,
+  GEMINI_TTS_CONFIG,
   OUTFIT_LIST,
   PERSONALITY_PRESETS,
   TOUCH_PART_META,
@@ -133,7 +134,8 @@ class SeheeApp {
       },
       onVoicesLoaded: () => {
         this._populateVoiceSelect();
-      }
+      },
+      getApiKey: () => (storage.getState().apiKey || '').trim()
     });
 
     this.miniGame = new MiniGameEngine();
@@ -1114,13 +1116,23 @@ class SeheeApp {
     const sel = $('opt-voice-select');
     if (!sel) return;
     const voices = this.voice.getAvailableVoices();
-    const savedKey = this.charState?.voice?.voiceName || this.charState?.voice?.voiceURI || '';
+    const savedKey = String(this.charState?.voice?.voiceName || this.charState?.voice?.voiceURI || '').trim();
 
     sel.innerHTML = '';
-    const neuralOpt = document.createElement('option');
-    neuralOpt.value = '';
-    neuralOpt.textContent = '[AI 자연음성] 세희 (Neural)';
-    sel.appendChild(neuralOpt);
+
+    // 1순위: Gemini 2.5 Flash TTS AI 성우 (Kore / Aoede)
+    GEMINI_TTS_CONFIG.VOICES.forEach(gv => {
+      const opt = document.createElement('option');
+      opt.value = gv.key;
+      opt.textContent = gv.label;
+      sel.appendChild(opt);
+    });
+
+    // 2순위 명시 선택용: 기기 내장 한국어 기본 (iOS 유나 프리미엄 등)
+    const sysAutoOpt = document.createElement('option');
+    sysAutoOpt.value = 'system:auto';
+    sysAutoOpt.textContent = '[내장 음성] 기기 기본 한국어 (자동 / 유나)';
+    sel.appendChild(sysAutoOpt);
 
     voices.forEach(v => {
       const opt = document.createElement('option');
@@ -1129,9 +1141,15 @@ class SeheeApp {
       sel.appendChild(opt);
     });
 
-    // 저장된 값이 한국어 목록에 존재할 때만 선택(과거 외국어 voiceURI 등은 오류 없이 Neural 기본값으로 대체)
-    const matched = voices.find(v => v.name === savedKey || v.voiceURI === savedKey);
-    sel.value = matched ? matched.name : '';
+    // 기존 저장값 복원 (빈 값 / 레거시 Edge Neural / 미존재 외국어 voiceURI -> Gemini 2.5 TTS 기본값 대체)
+    if (!savedKey || savedKey === '__neural__') {
+      sel.value = GEMINI_TTS_CONFIG.DEFAULT_VOICE_KEY;
+    } else if (savedKey === 'system:auto' || GEMINI_TTS_CONFIG.VOICES.some(gv => gv.key === savedKey)) {
+      sel.value = savedKey;
+    } else {
+      const matched = voices.find(v => v.name === savedKey || v.voiceURI === savedKey);
+      sel.value = matched ? matched.name : GEMINI_TTS_CONFIG.DEFAULT_VOICE_KEY;
+    }
   }
 
   /**
