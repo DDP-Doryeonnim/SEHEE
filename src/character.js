@@ -10,6 +10,7 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { OUTFIT_TINTS, VALID_POSES, VALID_EXPRS } from './config.js';
 
 const damp = (cur, target, k) => cur + (target - cur) * k;
@@ -116,8 +117,28 @@ export class CharacterController {
     this.raycaster = new THREE.Raycaster();
     this._ndc = new THREE.Vector2();
 
-    // 추후 .glb 외부 모델 교체 슬롯 상태
+    // VRM 0.x / 1.0 표준 아바타 + 추후 .glb 외부 모델 교체 슬롯 상태
     this.gltfLoader = new GLTFLoader();
+    this.gltfLoader.register(parser => new VRMLoaderPlugin(parser));
+
+    this.isVrmActive = false;
+    this.vrm = null;
+    this.vrmRoot = null;
+    this.vrmBones = {};
+    this.vrmRestHipsPos = new THREE.Vector3(0, 0.945, 0);
+    this.vrmScale = 1.0;
+    this.vrmIsVrm0 = false;
+    this.vrmAxisSign = 1;
+    this.vrmExprWeights = {};
+    this.vrmLookTarget = new THREE.Object3D();
+    this._qDriver = new THREE.Quaternion();
+    this._qArmDownLeft = new THREE.Quaternion();
+    this._qArmDownRight = new THREE.Quaternion();
+    this._eTmp = new THREE.Euler(0, 0, 0, 'XYZ');
+    this._vTmp1 = new THREE.Vector3();
+    this._vTmp2 = new THREE.Vector3();
+    this._vTmp3 = new THREE.Vector3();
+
     this.isGlbActive = false;
     this.glbRoot = null;
     this.glbMixer = null;
@@ -763,42 +784,180 @@ export class CharacterController {
   }
 
   /**
-   * 캐릭터 외형 컬러(헤어/눈동자) 적용 + 추후 .glb 자동 로드·교체 훅
+   * 캐릭터 외형 컬러 + 표준 .vrm 아바타 우선 로드 (실패 시 .glb -> 벡터 마네킹 폴백)
    */
   async applyCharacterSpec(charSpec) {
     this.activeCharSpec = charSpec;
 
-    // 벡터 마네킹의 캐릭터별 외형 톤 반영
+    // 벡터 마네킹(드라이버 겸 폴백)의 캐릭터별 외형 톤 반영
     if (charSpec?.appearance) {
       if (charSpec.appearance.hairColor != null) this.hairMat.color.setHex(charSpec.appearance.hairColor);
       if (charSpec.appearance.hairDarkColor != null) this.hairDarkMat.color.setHex(charSpec.appearance.hairDarkColor);
       if (charSpec.appearance.irisColor != null) this.irisMat.color.setHex(charSpec.appearance.irisColor);
     }
 
-    // 기존 GLB 정리
+    // 기존 VRM / GLB 리소스 정리
+    this._clearVrmModel();
     this._clearGlbModel();
 
-    // 추후 assets/characters/{charId}/model.glb 파일이 투입되면 자동 로드·교체
+    // 1순위: VRM 아바타 로드 시도 (표준 소문자 경로 + 대소문자 구분 호스트 호환 폴백)
+    const vrmCandidates = [...new Set(
+      [charSpec?.vrmUrl, charSpec?.assets?.vrmUrl, './assets/models/SEHEE.vrm'].filter(Boolean)
+    )];
+    for (const vrmUrl of vrmCandidates) {
+      try {
+        const probe = await fetch(vrmUrl, { method: 'HEAD' }).catch(() => null);
+        if (probe && !probe.ok && probe.status === 404) continue;
+        const gltf = await this.gltfLoader.loadAsync(vrmUrl);
+        const vrm = gltf?.userData?.vrm;
+        if (vrm) {
+          this._attachVrmModel(vrm);
+          return { loadedVrm: true, loadedGlb: false };
+        }
+      } catch {
+        // 다음 VRM 후보 또는 GLB/마네킹 폴백으로 이동
+      }
+    }
+
+    // 2순위: 추후 assets/characters/{charId}/model.glb 파일이 투입되면 자동 로드·교체
     const modelUrl = charSpec?.assets?.modelUrl;
-    if (!modelUrl) return { loadedGlb: false };
+    if (!modelUrl) return { loadedVrm: false, loadedGlb: false };
 
     try {
       const probe = await fetch(modelUrl, { method: 'HEAD' });
       if (!probe.ok) {
-        // 404 등 파일 미존재 시 조용히 조각형 벡터 마네킹 즉시 구동
         this.vectorRoot.visible = true;
         this.isGlbActive = false;
-        return { loadedGlb: false };
+        return { loadedVrm: false, loadedGlb: false };
       }
 
       const gltf = await this.gltfLoader.loadAsync(modelUrl);
+      if (gltf?.userData?.vrm) {
+        this._attachVrmModel(gltf.userData.vrm);
+        return { loadedVrm: true, loadedGlb: false };
+      }
       this._attachGlbModel(gltf, charSpec);
-      return { loadedGlb: true };
+      return { loadedVrm: false, loadedGlb: true };
     } catch {
       this.vectorRoot.visible = true;
       this.isGlbActive = false;
-      return { loadedGlb: false };
+      return { loadedVrm: false, loadedGlb: false };
     }
+  }
+
+  _clearVrmModel() {
+    if (this.vrm) {
+      if (this.vrmLookTarget.parent) {
+        this.vrmLookTarget.parent.remove(this.vrmLookTarget);
+      }
+      if (this.vrm.scene) {
+        this.containerRoot.remove(this.vrm.scene);
+        try {
+          VRMUtils.deepDispose(this.vrm.scene);
+        } catch {
+          // 일부 리소스 해제 예외 무시
+        }
+      }
+    }
+    this.vrm = null;
+    this.vrmRoot = null;
+    this.vrmBones = {};
+    this.vrmExprWeights = {};
+    this.isVrmActive = false;
+    this.vectorRoot.visible = true;
+  }
+
+  _attachVrmModel(vrm) {
+    // VRM 0.x(-Z 정면)와 VRM 1.0(+Z 정면) 모두 정면 +Z를 보도록 정규화
+    VRMUtils.rotateVRM0(vrm);
+
+    const isVrm0 = vrm.meta?.metaVersion === '0';
+    const axisSign = isVrm0 ? -1 : 1;
+
+    vrm.scene.traverse(obj => {
+      if (obj.isMesh || obj.isSkinnedMesh) {
+        obj.frustumCulled = false;
+        obj.castShadow = true;
+        obj.receiveShadow = false;
+      }
+    });
+
+    vrm.scene.scale.setScalar(1);
+    vrm.scene.position.set(0, 0, 0);
+    this.containerRoot.add(vrm.scene);
+    vrm.update(0);
+    vrm.scene.updateMatrixWorld(true);
+
+    // 휴머노이드 정규화 본 캐싱
+    const boneNames = [
+      'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
+      'leftUpperArm', 'leftLowerArm', 'leftHand',
+      'rightUpperArm', 'rightLowerArm', 'rightHand',
+      'leftUpperLeg', 'leftLowerLeg', 'leftFoot',
+      'rightUpperLeg', 'rightLowerLeg', 'rightFoot'
+    ];
+    const bones = {};
+    if (vrm.humanoid) {
+      boneNames.forEach(name => {
+        bones[name] = vrm.humanoid.getNormalizedBoneNode(name) || null;
+      });
+    }
+
+    // 바운딩 박스 기준 신장 정규화 (~1.68m) 및 발바닥 y=0 접지 보정
+    let box = new THREE.Box3().setFromObject(vrm.scene);
+    let rawHeight = box.max.y - box.min.y;
+    if (!Number.isFinite(rawHeight) || rawHeight < 0.4 || rawHeight > 4.5) {
+      if (bones.head && (bones.leftFoot || bones.rightFoot)) {
+        bones.head.getWorldPosition(this._vTmp1);
+        (bones.leftFoot || bones.rightFoot).getWorldPosition(this._vTmp2);
+        rawHeight = Math.max(0.8, (this._vTmp1.y + 0.16) - (this._vTmp2.y - 0.06));
+      } else {
+        rawHeight = 1.68;
+      }
+    }
+
+    const normScale = 1.68 / rawHeight;
+    vrm.scene.scale.setScalar(normScale);
+    vrm.scene.updateMatrixWorld(true);
+
+    box = new THREE.Box3().setFromObject(vrm.scene);
+    if (Number.isFinite(box.min.y)) {
+      vrm.scene.position.y -= box.min.y;
+    } else if (bones.leftFoot || bones.rightFoot) {
+      (bones.leftFoot || bones.rightFoot).getWorldPosition(this._vTmp2);
+      vrm.scene.position.y -= (this._vTmp2.y - 0.06);
+    }
+    vrm.scene.updateMatrixWorld(true);
+
+    // T-포즈 -> 자연스러운 팔 내림 기본 쿼터니언 (isVrm0 축 부호 반영)
+    // driver 좌(-X)=L -> VRM right*, driver 우(+X)=R -> VRM left*
+    this._qArmDownLeft.setFromEuler(new THREE.Euler(0, 0, (-Math.PI / 2) * axisSign, 'XYZ'));
+    this._qArmDownRight.setFromEuler(new THREE.Euler(0, 0, (Math.PI / 2) * axisSign, 'XYZ'));
+
+    this.vrm = vrm;
+    this.vrmRoot = vrm.scene;
+    this.vrmBones = bones;
+    this.vrmScale = normScale;
+    this.vrmIsVrm0 = isVrm0;
+    this.vrmAxisSign = axisSign;
+    this.vrmExprWeights = {};
+
+    if (bones.hips) {
+      this.vrmRestHipsPos.copy(bones.hips.position);
+    } else {
+      this.vrmRestHipsPos.set(0, 0.945 / normScale, 0);
+    }
+
+    if (vrm.lookAt) {
+      this.scene.add(this.vrmLookTarget);
+      this.vrmLookTarget.position.copy(this.scene3d.camera.position);
+      vrm.lookAt.target = this.vrmLookTarget;
+    }
+
+    // 벡터 마네킹은 18관절 드라이버 리그로 계속 구동하고 시각 메시만 숨김
+    this.vectorRoot.visible = false;
+    this.isVrmActive = true;
+    this.isGlbActive = false;
   }
 
   _clearGlbModel() {
@@ -810,7 +969,9 @@ export class CharacterController {
     this.glbActions = {};
     this.glbMorphMeshes = [];
     this.isGlbActive = false;
-    this.vectorRoot.visible = true;
+    if (!this.isVrmActive) {
+      this.vectorRoot.visible = true;
+    }
   }
 
   _attachGlbModel(gltf, charSpec) {
@@ -881,6 +1042,7 @@ export class CharacterController {
   setOutfit(name) {
     if (!this.outfitMap[name]) name = 'mannequin';
     this.currentOutfit = name;
+    if (this.isVrmActive) return;
     Object.entries(this.outfitMap).forEach(([k, list]) => {
       list.forEach(m => {
         m.visible = (k === name);
@@ -895,6 +1057,9 @@ export class CharacterController {
   setOutfitTint(tintId) {
     const tint = OUTFIT_TINTS.find(t => t.id === tintId) || OUTFIT_TINTS[0];
     this.currentTint = tint.id;
+
+    // VRM 활성 시 MToon 셀 셰이딩·피부 퀄리티 보존을 위해 안전한 no-op 처리
+    if (this.isVrmActive) return;
 
     if (tint.hex == null) {
       // 기본 원색 복원
@@ -1041,6 +1206,9 @@ export class CharacterController {
   }
 
   getHeadWorldPosition(outVec) {
+    if (this.isVrmActive && this.vrmBones?.head) {
+      return this.vrmBones.head.getWorldPosition(outVec);
+    }
     if (this.isGlbActive && this.glbRoot) {
       outVec.set(0, 1.54, 0);
       return outVec;
@@ -1049,6 +1217,9 @@ export class CharacterController {
   }
 
   getHipsWorldPosition(outVec) {
+    if (this.isVrmActive && this.vrmBones?.hips) {
+      return this.vrmBones.hips.getWorldPosition(outVec);
+    }
     if (this.isGlbActive && this.glbRoot) {
       outVec.set(0, 0.945, 0);
       return outVec;
@@ -1057,8 +1228,8 @@ export class CharacterController {
   }
 
   /**
-   * Raycaster 부위별 터치 판별
-   * @returns {'head'|'face'|'arm'|'hand'|'waist'|null}
+   * Raycaster 부위별 터치 판별 (VRM 병합 메시 본 거리 기반 판정 포함)
+   * @returns {'head'|'face'|'arm'|'hand'|'waist'|'legs'|null}
    */
   raycastPart(clientX, clientY, domElement, camera) {
     const rect = domElement.getBoundingClientRect();
@@ -1068,6 +1239,16 @@ export class CharacterController {
     this._ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this._ndc, camera);
+
+    if (this.isVrmActive && this.vrm?.scene) {
+      const hits = this.raycaster.intersectObject(this.vrm.scene, true);
+      for (const hit of hits) {
+        if (!hit.object?.visible) continue;
+        return this._classifyVrmHitPoint(hit.point);
+      }
+      return null;
+    }
+
     const targetRoot = this.isGlbActive && this.glbRoot ? this.glbRoot : this.vectorRoot;
     const hits = this.raycaster.intersectObject(targetRoot, true);
 
@@ -1097,6 +1278,63 @@ export class CharacterController {
       }
     }
     return null;
+  }
+
+  /**
+   * VRM 교차점(hit.point)과 휴머노이드 본 월드 좌표 거리를 계산해 부위 판별
+   */
+  _classifyVrmHitPoint(worldPoint) {
+    const b = this.vrmBones;
+    if (!b || !b.hips) return 'waist';
+
+    if (b.head) {
+      b.head.getWorldPosition(this._vTmp1);
+      // 정수리 중심은 head 본보다 약간 위(+0.07m)
+      this._vTmp2.copy(this._vTmp1);
+      this._vTmp2.y += 0.07;
+      if (worldPoint.distanceTo(this._vTmp2) < 0.175) {
+        const localHeadPt = b.head.worldToLocal(this._vTmp3.copy(worldPoint));
+        const forwardSign = this.vrmIsVrm0 ? -1 : 1;
+        const localForwardZ = localHeadPt.z * forwardSign;
+        return (localForwardZ > 0.012 && localHeadPt.y < 0.13) ? 'face' : 'head';
+      }
+    }
+
+    const boneCandidates = [
+      ['leftHand', 'hand'],
+      ['rightHand', 'hand'],
+      ['leftUpperArm', 'arm'],
+      ['leftLowerArm', 'arm'],
+      ['rightUpperArm', 'arm'],
+      ['rightLowerArm', 'arm'],
+      ['leftUpperLeg', 'legs'],
+      ['leftLowerLeg', 'legs'],
+      ['leftFoot', 'legs'],
+      ['rightUpperLeg', 'legs'],
+      ['rightLowerLeg', 'legs'],
+      ['rightFoot', 'legs'],
+      ['neck', 'face'],
+      ['chest', 'waist'],
+      ['upperChest', 'waist'],
+      ['spine', 'waist'],
+      ['hips', 'waist']
+    ];
+
+    let bestPart = 'waist';
+    let bestDist = Infinity;
+    for (const [boneName, part] of boneCandidates) {
+      const node = b[boneName];
+      if (!node) continue;
+      node.getWorldPosition(this._vTmp1);
+      // 손·팔·다리는 가중 거리를 약간 유리하게 주어 몸통 본에 묻히지 않도록 보정
+      const bias = (part === 'hand') ? 0.045 : (part === 'arm' || part === 'legs' ? 0.025 : 0);
+      const d = Math.max(0, worldPoint.distanceTo(this._vTmp1) - bias);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPart = part;
+      }
+    }
+    return bestPart;
   }
 
   /**
@@ -1692,5 +1930,237 @@ export class CharacterController {
     m.interior.position.y = -this.curOpen * 0.0022;
     m.teeth.visible = this.curOpen > 0.22 && this.curSmile > 0.15;
     m.teeth.position.y = 0.0024 + this.curOpen * 0.0015;
+
+    // 13. VRM 아바타 활성 시 18관절 드라이버 리그 -> 휴머노이드 본 리타겟팅 + 표정/시선/립싱크/SpringBone 갱신
+    if (this.isVrmActive && this.vrm) {
+      this._syncVrmFromDriverRig(dt, t, effectiveExpr, ex, blinkAmt, microLookX, microLookY, petEyeCloseBoost);
+    }
+  }
+
+  /**
+   * 18관절 드라이버 리그(this.rig) -> VRM 휴머노이드 정규화 본 실시간 리타겟팅
+   * - 화면 좌우 정합: driver L(-X, 화면 좌측) <-> VRM right*, driver R(+X, 화면 우측) <-> VRM left*
+   * - VRM 0.x(metaVersion==='0')는 rx, rz 부호 반전(axisSign=-1), ry 동일
+   */
+  _syncVrmFromDriverRig(dt, t, effectiveExpr, ex, blinkAmt, microLookX, microLookY, petEyeCloseBoost = 0) {
+    const vrm = this.vrm;
+    const b = this.vrmBones;
+    const rig = this.rig;
+    const s = this.vrmAxisSign;
+    const scale = Math.max(0.01, this.vrmScale);
+    const kExpr = 1 - Math.exp(-12.0 * dt);
+
+    const copyDriverRot = (vrmBone, driverGroup, weight = 1.0) => {
+      if (!vrmBone || !driverGroup) return;
+      vrmBone.rotation.set(
+        driverGroup.rotation.x * s * weight,
+        driverGroup.rotation.y * weight,
+        driverGroup.rotation.z * s * weight,
+        'XYZ'
+      );
+    };
+
+    // 1) 골반 위치(서기/앉기/눕기/점프/스쿼트) & 회전 동기화
+    if (b.hips && rig.hips) {
+      const dx = rig.hips.position.x;
+      const dy = rig.hips.position.y - 0.945;
+      const dz = rig.hips.position.z;
+      b.hips.position.set(
+        this.vrmRestHipsPos.x + (dx * s) / scale,
+        this.vrmRestHipsPos.y + dy / scale,
+        this.vrmRestHipsPos.z + (dz * s) / scale
+      );
+      copyDriverRot(b.hips, rig.hips, 1.0);
+    }
+
+    // 2) 척추 · 가슴 · 목 · 머리
+    copyDriverRot(b.spine, rig.abdomen, 1.0);
+    if (b.chest && b.upperChest) {
+      copyDriverRot(b.chest, rig.chest, 0.62);
+      copyDriverRot(b.upperChest, rig.chest, 0.38);
+    } else {
+      copyDriverRot(b.chest || b.upperChest, rig.chest, 1.0);
+    }
+    copyDriverRot(b.neck, rig.neck, 1.0);
+    copyDriverRot(b.head, rig.head, 1.0);
+
+    // 3) 어깨 (부모 공간 앞쪽 곱으로 T-포즈 해제 및 짐벌 꼬임 방지)
+    // driver shoulderR(+X) -> VRM leftUpperArm, driver shoulderL(-X) -> VRM rightUpperArm
+    if (b.leftUpperArm && rig.shoulderR) {
+      this._eTmp.set(rig.shoulderR.rotation.x * s, rig.shoulderR.rotation.y, rig.shoulderR.rotation.z * s, 'XYZ');
+      this._qDriver.setFromEuler(this._eTmp);
+      b.leftUpperArm.quaternion.copy(this._qDriver).multiply(this._qArmDownLeft);
+    }
+    if (b.rightUpperArm && rig.shoulderL) {
+      this._eTmp.set(rig.shoulderL.rotation.x * s, rig.shoulderL.rotation.y, rig.shoulderL.rotation.z * s, 'XYZ');
+      this._qDriver.setFromEuler(this._eTmp);
+      b.rightUpperArm.quaternion.copy(this._qDriver).multiply(this._qArmDownRight);
+    }
+
+    // 4) 팔꿈치 (T-포즈 로컬 Y축 굽힘: leftLowerArm ry = elR.rx, rightLowerArm ry = -elL.rx)
+    if (b.leftLowerArm && rig.elbowR) {
+      const bend = THREE.MathUtils.clamp(rig.elbowR.rotation.x, -2.4, 0.08);
+      b.leftLowerArm.rotation.set(
+        rig.elbowR.rotation.y * s,
+        bend,
+        rig.elbowR.rotation.z * s,
+        'XYZ'
+      );
+    }
+    if (b.rightLowerArm && rig.elbowL) {
+      const bend = THREE.MathUtils.clamp(rig.elbowL.rotation.x, -2.4, 0.08);
+      b.rightLowerArm.rotation.set(
+        -rig.elbowL.rotation.y * s,
+        -bend,
+        rig.elbowL.rotation.z * s,
+        'XYZ'
+      );
+    }
+
+    // 5) 손목/손 (전완 T-포즈 로컬 축 정합)
+    if (b.leftHand && rig.wristR) {
+      b.leftHand.rotation.set(
+        -rig.wristR.rotation.y * s,
+        THREE.MathUtils.clamp(rig.wristR.rotation.x, -1.5, 1.5),
+        rig.wristR.rotation.z * s,
+        'XYZ'
+      );
+    }
+    if (b.rightHand && rig.wristL) {
+      b.rightHand.rotation.set(
+        rig.wristL.rotation.y * s,
+        -THREE.MathUtils.clamp(rig.wristL.rotation.x, -1.5, 1.5),
+        rig.wristL.rotation.z * s,
+        'XYZ'
+      );
+    }
+
+    // 6) 다리 · 무릎 · 발목 (driver R(+X) -> VRM left*, driver L(-X) -> VRM right*)
+    copyDriverRot(b.leftUpperLeg, rig.hipR, 1.0);
+    copyDriverRot(b.rightUpperLeg, rig.hipL, 1.0);
+    if (b.leftLowerLeg && rig.kneeR) {
+      b.leftLowerLeg.rotation.set(
+        Math.max(-0.05, rig.kneeR.rotation.x) * s,
+        rig.kneeR.rotation.y,
+        rig.kneeR.rotation.z * s,
+        'XYZ'
+      );
+    }
+    if (b.rightLowerLeg && rig.kneeL) {
+      b.rightLowerLeg.rotation.set(
+        Math.max(-0.05, rig.kneeL.rotation.x) * s,
+        rig.kneeL.rotation.y,
+        rig.kneeL.rotation.z * s,
+        'XYZ'
+      );
+    }
+    copyDriverRot(b.leftFoot, rig.ankleR, 1.0);
+    copyDriverRot(b.rightFoot, rig.ankleL, 1.0);
+
+    // 7) VRM 표정 프리셋 + 눈 깜빡임 + 다중 모음 립싱크
+    const em = vrm.expressionManager;
+    if (em) {
+      const exprPresets = {
+        neutral: {},
+        smile: { happy: 0.45, relaxed: 0.25 },
+        happy: { happy: 0.90 },
+        shy: { relaxed: 0.45, happy: 0.25 },
+        surprised: { surprised: 0.90 },
+        wink: { blinkLeft: 1.0, happy: 0.40 },
+        angry: { angry: 0.85 },
+        sleepy: { relaxed: 0.70, blink: 0.55 },
+        // 확장 감정표현(12종+)도 자연스럽게 VRM 블렌드셰이프로 매핑
+        bliss: { happy: 0.65, relaxed: 0.55 },
+        flustered: { surprised: 0.35, happy: 0.25, relaxed: 0.35 },
+        ticklish: { happy: 0.80, blinkRight: 0.45 },
+        playful: { happy: 0.65, blinkLeft: 0.55 },
+        pout: { angry: 0.52, sad: 0.22 },
+        affectionate: { happy: 0.58, relaxed: 0.42 },
+        teasing: { happy: 0.50, relaxed: 0.25 },
+        relaxed: { relaxed: 0.75, happy: 0.20 }
+      };
+
+      const targetMap = { ...(exprPresets[effectiveExpr] || {}) };
+      const hasExpr = name => {
+        try {
+          return Boolean(em.getExpression(name));
+        } catch {
+          return false;
+        }
+      };
+
+      // wink 시 blinkLeft 미지원 모델이면 blink: 0.4 폴백
+      if (targetMap.blinkLeft && !hasExpr('blinkLeft')) {
+        targetMap.blink = Math.max(targetMap.blink || 0, 0.4);
+        delete targetMap.blinkLeft;
+      }
+      if (targetMap.blinkRight && !hasExpr('blinkRight')) {
+        delete targetMap.blinkRight;
+      }
+
+      // 쓰담쓰담 진행 시 지그시 눈 감김 보강
+      if (petEyeCloseBoost > 0.05) {
+        targetMap.blink = Math.max(targetMap.blink || 0, petEyeCloseBoost * 0.65);
+      }
+
+      // 자동 눈 깜빡임 (wink/sleepy 시 간섭 방지)
+      if (effectiveExpr !== 'wink' && effectiveExpr !== 'sleepy' && effectiveExpr !== 'happy' && effectiveExpr !== 'bliss') {
+        targetMap.blink = Math.max(targetMap.blink || 0, blinkAmt);
+      }
+
+      // TTS 발화 시 다중 모음 블렌드셰이프 (aa, ih, ou, ee, oh) 부드러운 파형 구동
+      const vowelKeys = ['aa', 'ih', 'ou', 'ee', 'oh'];
+      if (this.isTalking) {
+        const amp = THREE.MathUtils.clamp(this.curOpen * 1.15, 0, 0.88);
+        const wAA = Math.max(0, Math.sin(t * 7.2) * 0.5 + 0.5);
+        const wIH = Math.max(0, Math.sin(t * 9.4 + 1.3) * 0.5 + 0.35);
+        const wOU = Math.max(0, Math.sin(t * 6.1 + 2.6) * 0.5 + 0.3);
+        const wEE = Math.max(0, Math.sin(t * 8.3 + 4.0) * 0.5 + 0.25);
+        const wOH = Math.max(0, Math.sin(t * 5.7 + 5.1) * 0.5 + 0.3);
+        const sum = Math.max(0.001, wAA + wIH + wOU + wEE + wOH);
+        targetMap.aa = (wAA / sum) * amp * 1.65;
+        targetMap.ih = (wIH / sum) * amp * 1.35;
+        targetMap.ou = (wOU / sum) * amp * 1.25;
+        targetMap.ee = (wEE / sum) * amp * 1.20;
+        targetMap.oh = (wOH / sum) * amp * 1.35;
+      } else {
+        vowelKeys.forEach(vk => {
+          targetMap[vk] = 0;
+        });
+      }
+
+      const managedKeys = [
+        'happy', 'relaxed', 'surprised', 'angry', 'sad',
+        'blink', 'blinkLeft', 'blinkRight',
+        'aa', 'ih', 'ou', 'ee', 'oh'
+      ];
+      for (const key of managedKeys) {
+        const goal = THREE.MathUtils.clamp(targetMap[key] || 0, 0, 1);
+        const prev = this.vrmExprWeights[key] || 0;
+        const speed = vowelKeys.includes(key) || key.startsWith('blink')
+          ? (1 - Math.exp(-18.0 * dt))
+          : kExpr;
+        const next = damp(prev, goal, speed);
+        this.vrmExprWeights[key] = next;
+        try {
+          em.setValue(key, next);
+        } catch {
+          // 모델에 해당 블렌드셰이프가 없으면 무시
+        }
+      }
+    }
+
+    // 8) 시선 추적 (카메라 방향 + 미세 시선 이동)
+    if (vrm.lookAt && this.scene3d?.camera) {
+      const camPos = this.scene3d.camera.position;
+      this.vrmLookTarget.position.set(
+        camPos.x + microLookX * 260,
+        camPos.y + microLookY * 260,
+        camPos.z
+      );
+    }
+
+    // 9) VRM 휴머노이드 · 표정 · SpringBone(머리카락/의상 물리) 최종 갱신
+    vrm.update(dt);
   }
 }

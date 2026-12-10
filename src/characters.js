@@ -34,7 +34,9 @@ export const CHARACTER_ROSTER = [
       rate: 0.98,
       volume: 1.0
     },
+    vrmUrl: './assets/models/sehee.vrm',
     assets: {
+      vrmUrl: './assets/models/sehee.vrm',
       modelUrl: './assets/characters/char_01/model.glb',
       motionsDir: './assets/characters/char_01/motions'
     },
