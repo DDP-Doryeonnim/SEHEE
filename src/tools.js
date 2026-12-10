@@ -427,10 +427,10 @@ const BASE_POSE_RULES = [
   },
   {
     id: 'sit_chair',
-    label: '의자 앉기',
+    label: '앉기',
     expr: 'smile',
-    re: /(의자(?:에)?\s*앉|스툴(?:에)?\s*앉|앉아\s*봐|앉아\s*줘|앉아$|앉으|앉기)/,
-    reply: '스툴에 쏙 앉았어! 잠깐 쉬면서 얘기하자.'
+    re: /(의자(?:에)?\s*앉|스툴(?:에)?\s*앉|단정히\s*앉|무릎\s*앉|앉아\s*봐|앉아\s*줘|앉아$|앉으|앉기)/,
+    reply: '바닥에 단정히 앉았어! 잠깐 쉬면서 얘기하자.'
   },
   {
     id: 'lie_side',
@@ -765,7 +765,7 @@ export async function routeAssistantCommand(rawText, {
       handled: true,
       tier: 1,
       type: 'pomodoro_start',
-      actionSummary: `포모도로 집중 타이머 ${mins}분 시작 및 의자 앉기`,
+      actionSummary: `포모도로 집중 타이머 ${mins}분 시작 및 앉기`,
       text: `좋아, ${mins}분 집중 타이머 시작! 옆에서 조용히 응원할게.`,
       pose: 'sit_chair',
       expr: 'smile'

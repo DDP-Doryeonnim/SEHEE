@@ -1345,9 +1345,6 @@ export class CharacterController {
     const k = 1 - Math.exp(-7.5 * dt);
     const kFace = 1 - Math.exp(-14.0 * dt);
 
-    // 스툴 출현/숨김 업데이트 (자유 모션 실행 중에는 스툴 숨김)
-    this.scene3d.updateStool(!this.activeMotion && this.currentPose === 'sit_chair', k);
-
     // GLB 모델 활성 시 믹서 + MorphTarget 립싱크 업데이트
     if (this.isGlbActive && this.glbMixer) {
       this.glbMixer.update(dt);
@@ -1582,14 +1579,16 @@ export class CharacterController {
       hpL = [-kL * 0.52, 0, 0.03]; knL = [kL, 0, 0]; anL = [-kL * 0.48, 0, -0.03];
       hpR = [-kR * 0.52, 0, -0.03]; knR = [kR, 0, 0]; anR = [-kR * 0.48, 0, 0.03];
     } else if (this.currentPose === 'sit_chair') {
-      hPos = [0, 0.525 + breath * 0.002, -0.04];
-      hRot = [0, 0.08, 0];
-      chRot = [0.04 + breath * 0.015, -0.06, 0];
-      hdRot = [0.02, Math.sin(t * 0.6) * 0.05, -0.04];
-      hpL = [-1.52, 0.08, 0.03]; knL = [1.50, 0, 0]; anL = [0.04, 0, -0.03];
-      hpR = [-1.52, -0.08, -0.03]; knR = [1.50, 0, 0]; anR = [0.04, 0, 0.03];
-      shL = [-0.36, 0, -0.12]; elL = [-0.82, 0, -0.18]; wrL = [0.1, 0.3, 0];
-      shR = [-0.36, 0,  0.12]; elR = [-0.82, 0,  0.18]; wrR = [0.1, -0.3, 0];
+      // 의자 없이 바닥에 단정히 무릎 꿇고 앉기 (정좌 · 양손 허벅지 위 자연 안착)
+      hPos = [0, 0.285 + breath * 0.002, -0.02];
+      hRot = [-0.04, 0.10, 0];
+      abRot = [0.05, -0.04, 0];
+      chRot = [0.04 + breath * 0.015, -0.04, 0];
+      hdRot = [0.04, Math.sin(t * 0.6) * 0.06, -0.05];
+      hpL = [-1.18, 0.03,  0.04]; knL = [2.62, 0, 0]; anL = [1.10, 0, -0.02];
+      hpR = [-1.18, -0.03, -0.04]; knR = [2.62, 0, 0]; anR = [1.10, 0,  0.02];
+      shL = [-0.46, 0, -0.10]; elL = [-0.64, 0,  0.28]; wrL = [0.08,  0.25, 0];
+      shR = [-0.46, 0,  0.10]; elR = [-0.64, 0, -0.28]; wrR = [0.08, -0.25, 0];
     } else if (this.currentPose === 'sit_floor') {
       hPos = [0, 0.112, -0.04];
       hRot = [-0.15, 0.06, 0];

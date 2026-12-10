@@ -171,7 +171,7 @@ export const POSE_LIST = [
   { id: 'idle', label: '대기' },
   { id: 'wave', label: '손 흔들기' },
   { id: 'dance', label: '댄스' },
-  { id: 'sit_chair', label: '의자 앉기' },
+  { id: 'sit_chair', label: '앉기' },
   { id: 'sit_floor', label: '바닥 앉기' },
   { id: 'lie_back', label: '천장 눕기' },
   { id: 'lie_side', label: '옆으로 눕기' },

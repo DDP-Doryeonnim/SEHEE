@@ -39,7 +39,6 @@ export class Scene3D {
     this._initScene();
     this._initLights();
     this._initStage();
-    this._initStool();
     this._bindResize();
   }
 
@@ -321,43 +320,6 @@ export class Scene3D {
     this.ringHalo.rotation.x = -Math.PI / 2;
     this.ringHalo.position.y = 0.002;
     this.scene.add(this.ringHalo);
-  }
-
-  _initStool() {
-    // 의자 앉기용 미니멀 스튜디오 스툴 (sample.html 원본 100% 보존)
-    this.studioStool = new THREE.Group();
-    const stoolMat = new THREE.MeshStandardMaterial({ color: 0x1e2028, roughness: 0.45, metalness: 0.35 });
-    const stoolAccent = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.6 });
-
-    const stoolTop = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.18, 0.055, 28), stoolMat);
-    stoolTop.position.y = 0.427;
-    stoolTop.castShadow = true;
-    stoolTop.receiveShadow = true;
-
-    const stoolRim = new THREE.Mesh(new THREE.TorusGeometry(0.186, 0.004, 8, 36), stoolAccent);
-    stoolRim.rotation.x = Math.PI / 2;
-    stoolRim.position.y = 0.427;
-
-    const stoolCol = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 0.40, 18), stoolMat);
-    stoolCol.position.y = 0.20;
-    stoolCol.castShadow = true;
-
-    const stoolBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.17, 0.02, 24), stoolMat);
-    stoolBase.position.y = 0.01;
-    stoolBase.receiveShadow = true;
-
-    this.studioStool.add(stoolTop, stoolRim, stoolCol, stoolBase);
-    this.studioStool.position.set(0, 0, -0.05);
-    this.studioStool.scale.set(0.001, 0.001, 0.001);
-    this.studioStool.visible = false;
-    this.scene.add(this.studioStool);
-  }
-
-  updateStool(wantStool, k) {
-    const targetScale = wantStool ? 1 : 0.001;
-    const ns = damp(this.studioStool.scale.x, targetScale, k);
-    this.studioStool.scale.set(ns, ns, ns);
-    this.studioStool.visible = ns > 0.02;
   }
 
   setBloom(enabled) {
@@ -676,8 +638,8 @@ export class Scene3D {
     if (isChair) {
       const distBoost = isPortrait ? THREE.MathUtils.lerp(1.14, 1.34, THREE.MathUtils.clamp((0.85 - asp) / 0.40, 0, 1)) : 1.0;
       return {
-        target: new THREE.Vector3(0, 0.62, 0),
-        pos: new THREE.Vector3(0.24, 1.00, 2.72 * distBoost)
+        target: new THREE.Vector3(0, 0.44, 0),
+        pos: new THREE.Vector3(0.28, 0.90, 2.55 * distBoost)
       };
     }
 
