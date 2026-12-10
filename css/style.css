@@ -30,20 +30,29 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-html, body, #app {
+html {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #0b101d;
+}
+
+body, #app {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   bottom: 0;
-  width: 100vw;
-  height: 100lvh;
-  min-height: -webkit-fill-available;
+  width: 100%;
+  height: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
-  background: var(--bg-dark);
+  background: #0b101d;
   color: var(--text-main);
   font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
   user-select: none;
@@ -78,9 +87,8 @@ canvas {
   left: 0;
   right: 0;
   bottom: 0;
-  width: 100vw;
-  height: 100lvh;
-  min-height: -webkit-fill-available;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   z-index: 0;
   opacity: 0;
@@ -89,16 +97,15 @@ canvas {
 }
 #ar-video.active { opacity: 1; }
 
-/* 3D 캔버스 풀스크린 (아이폰 상·하단 검은 띠 제거 · 물리 전체 화면 100% 채움) */
+/* 3D 캔버스 풀스크린 (OS 전체 화면 100% 확장 · 상/하단 검은 띠 완전 제거) */
 #canvas-container {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   bottom: 0;
-  width: 100vw;
-  height: 100lvh;
-  min-height: -webkit-fill-available;
+  width: 100%;
+  height: 100%;
   z-index: 1;
   touch-action: none;
 }
@@ -110,9 +117,8 @@ canvas {
   left: 0;
   right: 0;
   bottom: 0;
-  width: 100vw;
-  height: 100lvh;
-  min-height: -webkit-fill-available;
+  width: 100%;
+  height: 100%;
   z-index: 10;
   pointer-events: none;
 }
