@@ -139,6 +139,17 @@ export const CAMERA_PRESETS = [
   { id: 'face', label: '얼굴' }
 ];
 
+/**
+ * 화면 비율(모바일 세로 vs PC 가로)별 반응형 카메라 전신 프레이밍 상수
+ * - 모바일 세로(aspect < 0.85, 예: 390×844)에서 정수리 위 상단 HUD 여유 및 발광 링 아래 하단 오브 여유 확보
+ */
+export const CAMERA_FRAMING = {
+  PORTRAIT_ASPECT_THRESHOLD: 0.85,
+  DESKTOP_FULL: { pos: [0.24, 1.06, 4.22], target: [0, 0.78, 0] },
+  PORTRAIT_FULL_MAX: { pos: [0.14, 1.04, 4.38], target: [0, 0.81, 0] },
+  PORTRAIT_FULL_MIN: { pos: [0.22, 1.08, 4.10], target: [0, 0.80, 0] }
+};
+
 export const OUTFIT_LIST = [
   { id: 'mannequin', label: '마네킹(기본)', desc: '조각형 기본 실루엣' },
   { id: 'casual', label: '일반 사복', desc: '화이트 탑 & 데님 룩' },

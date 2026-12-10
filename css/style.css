@@ -86,45 +86,20 @@ html, body {
   inset: 0;
   z-index: 10;
   pointer-events: none;
-  transition: opacity 0.25s ease;
-}
-#hud-layer.hud-hidden {
-  opacity: 0;
-  pointer-events: none;
-}
-#hud-layer.hud-hidden * {
-  pointer-events: none !important;
 }
 
-.ui-restore-btn {
-  position: fixed;
-  top: calc(12px + var(--safe-top));
-  right: calc(12px + var(--safe-right));
-  z-index: 25;
-  pointer-events: auto;
-  background: var(--glass-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: var(--text-main);
-  border: 1px solid var(--glass-border);
-  border-radius: 10px;
-  padding: 7px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-/* ================= 상단 좌측 HUD ================= */
+/* ================= 상단 좌측 HUD (항상 유지) ================= */
 .top-left-hud {
   position: fixed;
   top: calc(12px + var(--safe-top));
-  left: calc(12px + var(--safe-left));
+  left: calc(14px + var(--safe-left));
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-width: 46vw;
+  max-width: calc(100vw - 74px);
   pointer-events: auto;
+  z-index: 18;
 }
 
 .status-pill {
@@ -178,29 +153,116 @@ html, body {
   cursor: pointer;
 }
 
-/* ================= 상단 우측 HUD ================= */
-.top-right-hud {
+/* ================= 상단 우측 단일 토글 아이콘 + 세로 투명 6아이콘 메뉴 ================= */
+.top-right-menu-wrap {
   position: fixed;
   top: calc(12px + var(--safe-top));
-  right: calc(12px + var(--safe-right));
+  right: calc(14px + var(--safe-right));
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  max-width: 52vw;
-  pointer-events: auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 22;
 }
 
-.hud-group {
-  display: flex;
+.ui-toggle-icon-btn {
+  pointer-events: auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 11px;
-  background: var(--glass-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--glass-border);
+  justify-content: center;
+  background: rgba(16, 18, 26, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.92);
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+.ui-toggle-icon-btn:hover {
+  background: rgba(24, 28, 40, 0.62);
+  border-color: rgba(255, 255, 255, 0.28);
+  transform: scale(1.06);
+}
+.ui-toggle-icon-btn .icon-when-open { display: none; }
+.ui-toggle-icon-btn.open .icon-when-closed { display: none; }
+.ui-toggle-icon-btn.open .icon-when-open { display: block; }
+.ui-toggle-icon-btn.open {
+  background: rgba(59, 130, 246, 0.28);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #ffffff;
+}
+
+/* 펼침 시 오른쪽 세로 투명 글래스 블럭 (6개 순수 SVG 아이콘) */
+.top-menu-drawer {
+  pointer-events: auto;
+  width: 44px;
+  padding: 6px 0;
+  border-radius: 16px;
+  background: rgba(16, 18, 26, 0.42);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transform-origin: top right;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.top-menu-drawer.collapsed {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.95);
+  pointer-events: none;
+}
+
+.vmenu-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: rgba(243, 244, 246, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.vmenu-icon-btn svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.35));
+}
+.vmenu-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  transform: scale(1.08);
+}
+.vmenu-icon-btn.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(234, 88, 12, 0.28));
+  color: #fef3c7;
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.48);
+}
+.vmenu-icon-btn.toggle-on {
+  background: rgba(59, 130, 246, 0.34);
+  color: #dbeafe;
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.52);
+}
+
+.vmenu-divider {
+  width: 24px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 3px 0;
 }
 
 .hud-btn {
@@ -231,13 +293,13 @@ html, body {
   border-color: #60a5fa;
 }
 
-/* 무드/AR 팝오버 */
+/* 무드/AR 팝오버 (우측 세로 메뉴 좌측에 깔끔히 표시) */
 .glass-popover {
   position: fixed;
-  top: calc(56px + var(--safe-top));
-  right: calc(12px + var(--safe-right));
-  width: min(290px, calc(100vw - 24px));
-  max-height: 68dvh;
+  top: calc(120px + var(--safe-top));
+  right: calc(66px + var(--safe-right));
+  width: min(272px, calc(100vw - 82px));
+  max-height: 62dvh;
   overflow-y: auto;
   padding: 12px;
   border-radius: 14px;
@@ -247,7 +309,7 @@ html, body {
   border: 1px solid var(--glass-border);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   pointer-events: auto;
-  z-index: 20;
+  z-index: 23;
 }
 .popover-title {
   font-size: 11px;
@@ -320,54 +382,64 @@ html, body {
   background: rgba(255, 255, 255, 0.05);
 }
 
-/* ================= 우측 슬림 독 ================= */
+/* ================= 우측 중간 슬림 글래스 독 (상단 세로 메뉴와 폭·질감 통일, 겹침 0px) ================= */
 .right-dock {
   position: fixed;
-  right: calc(12px + var(--safe-right));
-  top: 50%;
-  transform: translateY(-50%);
+  right: calc(14px + var(--safe-right));
+  bottom: calc(128px + var(--safe-bottom));
+  width: 44px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 7px 6px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
   border-radius: 16px;
-  background: var(--glass-bg);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--glass-border);
+  background: rgba(16, 18, 26, 0.42);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   pointer-events: auto;
   z-index: 15;
 }
 
 .dock-btn {
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  width: 54px;
-  height: 54px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: var(--text-main);
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: transparent;
+  border: none;
+  color: rgba(243, 244, 246, 0.9);
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.dock-btn svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.38));
 }
 .dock-btn:hover,
 .dock-btn.active {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(234, 88, 12, 0.28));
-  border-color: rgba(251, 191, 36, 0.65);
-  transform: translateX(-2px);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  transform: scale(1.08);
+  box-shadow: 0 0 14px rgba(96, 165, 250, 0.35);
 }
-.dock-icon { font-size: 19px; line-height: 1; }
-.dock-label { font-size: 10px; font-weight: 600; color: #e5e7eb; }
+.dock-btn.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(234, 88, 12, 0.28));
+  color: #fef3c7;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.42), inset 0 0 0 1px rgba(251, 191, 36, 0.48);
+}
 
 /* ================= 포즈 · 표정 컴팩트 컨트롤 바 ================= */
 .pose-drawer {
   position: fixed;
   left: 50%;
-  bottom: calc(108px + var(--safe-bottom));
+  bottom: calc(96px + var(--safe-bottom));
   transform: translateX(-50%);
   width: min(94vw, 760px);
   padding: 9px 10px;
@@ -414,17 +486,17 @@ html, body {
   flex-shrink: 0;
 }
 
-/* ================= 하단 HUD (자막 · 파형 · 입력 · 마이크) ================= */
+/* ================= 하단 HUD (위치 하향 · 미적 여백 확보) ================= */
 .bottom-hud {
   position: fixed;
   left: 50%;
-  bottom: calc(12px + var(--safe-bottom));
+  bottom: 24px;
   transform: translateX(-50%);
-  width: min(94vw, 560px);
+  width: min(92vw, 540px);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   pointer-events: none;
   z-index: 15;
 }
@@ -1042,27 +1114,21 @@ select:focus {
 /* 모바일 세로 화면 최적화 */
 @media (max-width: 640px) {
   .top-left-hud {
-    max-width: calc(100vw - 24px);
+    max-width: calc(100vw - 74px);
   }
-  .top-right-hud {
-    top: calc(50px + var(--safe-top));
-    max-width: calc(100vw - 24px);
+  .bottom-hud {
+    bottom: calc(var(--safe-bottom) + 18px);
   }
-  .glass-popover {
-    top: calc(96px + var(--safe-top));
+  .pose-drawer {
+    bottom: calc(var(--safe-bottom) + 92px);
   }
   .briefing-card {
-    top: calc(96px + var(--safe-top));
+    top: calc(58px + var(--safe-top));
   }
   .hud-btn {
     padding: 5px 8px;
     font-size: 10.5px;
   }
-  .dock-btn {
-    width: 48px;
-    height: 48px;
-  }
-  .dock-label { font-size: 9.5px; }
   .two-col { grid-template-columns: 1fr; }
   .game-card-grid { grid-template-columns: 1fr; }
 }

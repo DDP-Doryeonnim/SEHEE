@@ -11,7 +11,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { MOOD_PRESETS } from './config.js';
+import { MOOD_PRESETS, CAMERA_FRAMING } from './config.js';
 
 const damp = (cur, target, k) => cur + (target - cur) * k;
 
@@ -51,9 +51,11 @@ export class Scene3D {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    const aspect = w / Math.max(1, h);
 
-    this.camera = new THREE.PerspectiveCamera(34, w / h, 0.05, 35);
-    this.camera.position.set(0.26, 1.18, 3.2);
+    this.camera = new THREE.PerspectiveCamera(34, aspect, 0.05, 35);
+    const initFrame = this._computeFullFraming('idle', false, aspect);
+    this.camera.position.copy(initFrame.pos);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -76,11 +78,13 @@ export class Scene3D {
     this._panoramaCache = {};
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(0, 0.88, 0);
+    this.controls.target.copy(initFrame.target);
+    this.camGoalPos.copy(initFrame.pos);
+    this.camGoalTarget.copy(initFrame.target);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
     this.controls.minDistance = 0.42;
-    this.controls.maxDistance = 5.5;
+    this.controls.maxDistance = 6.2;
     this.controls.maxPolarAngle = Math.PI * 0.505;
     this.controls.update();
 
@@ -544,11 +548,72 @@ export class Scene3D {
   }
 
   /**
-   * 포즈 연동형 카메라 프리셋 (sample.html 원본 공식 100% 보존)
+   * 화면 종횡비(모바일 세로 vs PC 가로) 및 포즈 높이에 따른 최적 전신(full) 카메라 위치 계산
    */
-  applyCameraPreset(mode, characterController) {
+  _computeFullFraming(pose = 'idle', isLow = false, aspect = null) {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const asp = aspect != null ? aspect : (w / Math.max(1, h));
+    const isPortrait = asp < CAMERA_FRAMING.PORTRAIT_ASPECT_THRESHOLD;
+    const isChair = !isLow && pose === 'sit_chair';
+
+    if (isLow) {
+      const distBoost = isPortrait ? THREE.MathUtils.lerp(1.12, 1.32, THREE.MathUtils.clamp((0.85 - asp) / 0.40, 0, 1)) : 1.0;
+      return {
+        target: new THREE.Vector3(0, 0.28, 0),
+        pos: new THREE.Vector3(0.42, 0.90, 2.58 * distBoost)
+      };
+    }
+
+    if (isChair) {
+      const distBoost = isPortrait ? THREE.MathUtils.lerp(1.14, 1.34, THREE.MathUtils.clamp((0.85 - asp) / 0.40, 0, 1)) : 1.0;
+      return {
+        target: new THREE.Vector3(0, 0.62, 0),
+        pos: new THREE.Vector3(0.24, 1.00, 2.72 * distBoost)
+      };
+    }
+
+    if (isPortrait) {
+      // 세로 비율(예: 390×844 -> aspect 0.46)에 맞춰 Z 거리를 3.60~4.38로 반응형 보정
+      const t = THREE.MathUtils.clamp((0.85 - asp) / (0.85 - 0.45), 0, 1);
+      const minP = CAMERA_FRAMING.PORTRAIT_FULL_MIN.pos;
+      const maxP = CAMERA_FRAMING.PORTRAIT_FULL_MAX.pos;
+      const minT = CAMERA_FRAMING.PORTRAIT_FULL_MIN.target;
+      const maxT = CAMERA_FRAMING.PORTRAIT_FULL_MAX.target;
+      return {
+        pos: new THREE.Vector3(
+          THREE.MathUtils.lerp(minP[0], maxP[0], t),
+          THREE.MathUtils.lerp(minP[1], maxP[1], t),
+          THREE.MathUtils.lerp(minP[2], maxP[2], t)
+        ),
+        target: new THREE.Vector3(
+          THREE.MathUtils.lerp(minT[0], maxT[0], t),
+          THREE.MathUtils.lerp(minT[1], maxT[1], t),
+          THREE.MathUtils.lerp(minT[2], maxT[2], t)
+        )
+      };
+    }
+
+    const dPos = CAMERA_FRAMING.DESKTOP_FULL.pos;
+    const dTgt = CAMERA_FRAMING.DESKTOP_FULL.target;
+    return {
+      pos: new THREE.Vector3(dPos[0], dPos[1], dPos[2]),
+      target: new THREE.Vector3(dTgt[0], dTgt[1], dTgt[2])
+    };
+  }
+
+  /**
+   * 포즈·화면비율 연동형 카메라 프리셋 (full / upper / face)
+   */
+  applyCameraPreset(mode, characterController, immediate = false) {
     this.currentCamMode = mode;
     this.scene.updateMatrixWorld(true);
+
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const asp = w / Math.max(1, h);
+    const isPortrait = asp < CAMERA_FRAMING.PORTRAIT_ASPECT_THRESHOLD;
+    const portraitMul = isPortrait ? THREE.MathUtils.lerp(1.08, 1.24, THREE.MathUtils.clamp((0.85 - asp) / 0.40, 0, 1)) : 1.0;
 
     const pose = characterController ? characterController.currentPose : 'idle';
     if (characterController) {
@@ -565,43 +630,54 @@ export class Scene3D {
     if (mode === 'face') {
       if (pose === 'lie_back') {
         this.camGoalTarget.copy(faceCenter);
-        this.camGoalPos.copy(faceCenter).add(new THREE.Vector3(0.10, 0.58, 0.30));
+        this.camGoalPos.copy(faceCenter).add(new THREE.Vector3(0.10, 0.58 * portraitMul, 0.30 * portraitMul));
       } else {
         this.camGoalTarget.copy(faceCenter);
-        this.camGoalPos.copy(faceCenter).add(new THREE.Vector3(0.06, 0.03, 0.56));
+        this.camGoalPos.copy(faceCenter).add(new THREE.Vector3(0.06, 0.03, 0.56 * portraitMul));
       }
     } else if (mode === 'upper') {
       const mid = this._tmpHipsPos.clone().lerp(faceCenter, 0.65);
       this.camGoalTarget.copy(mid);
       this.camGoalPos.copy(mid).add(
         pose === 'lie_back'
-          ? new THREE.Vector3(0.25, 1.15, 0.72)
-          : new THREE.Vector3(0.18, 0.14, 1.38)
+          ? new THREE.Vector3(0.25, 1.15 * portraitMul, 0.72 * portraitMul)
+          : new THREE.Vector3(0.18, 0.14, 1.38 * portraitMul)
       );
     } else {
       const isLow = characterController && typeof characterController.isLowPose === 'function'
         ? characterController.isLowPose()
         : (pose === 'sit_floor' || pose === 'lie_back' || pose === 'lie_side');
-      const isChair = !characterController?.activeMotion && pose === 'sit_chair';
-      this.camGoalTarget.set(0, isLow ? 0.30 : (isChair ? 0.64 : 0.88), 0);
-      this.camGoalPos.set(
-        isLow ? 0.45 : 0.26,
-        isLow ? 0.92 : (isChair ? 1.02 : 1.18),
-        isLow ? 2.55 : (isChair ? 2.65 : 3.20)
+      const frame = this._computeFullFraming(
+        characterController?.activeMotion ? 'idle' : pose,
+        isLow,
+        asp
       );
+      this.camGoalTarget.copy(frame.target);
+      this.camGoalPos.copy(frame.pos);
     }
-    this.camLerpActive = true;
+
+    if (immediate) {
+      this.camera.position.copy(this.camGoalPos);
+      this.controls.target.copy(this.camGoalTarget);
+      this.controls.update();
+      this.camLerpActive = false;
+    } else {
+      this.camLerpActive = true;
+    }
   }
 
   _bindResize() {
     this._onResize = () => {
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
-      this.camera.aspect = w / h;
+      this.camera.aspect = w / Math.max(1, h);
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
       if (this.composer) {
         this.composer.setSize(w, h);
+      }
+      if (this.onViewportResize) {
+        this.onViewportResize(w, h);
       }
     };
     window.addEventListener('resize', this._onResize);

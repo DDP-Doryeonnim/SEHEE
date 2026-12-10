@@ -56,6 +56,14 @@ class SeheeApp {
     // 앱 부팅 시 저장된 API 키가 있으면 토큰 소모 없이 GET /v1beta/models 1회만 호출해 콤보박스 로드
     this._bootstrapApiModels();
 
+    // 최초 부팅 시 반응형 전신(full) 프레이밍 즉시 적용 + 화면 회전/리사이즈 자동 보정
+    this.scene3d.applyCameraPreset('full', this.character, true);
+    this.scene3d.onViewportResize = () => {
+      if (this.scene3d.currentCamMode === 'full') {
+        this.scene3d.applyCameraPreset('full', this.character, false);
+      }
+    };
+
     // 60fps 메인 루프 가동 (침묵 대기 원칙: 부팅 시 선제 발화·자동 인사 자막 출력 없음)
     this.scene3d.startLoop((dt, t) => {
       this.character.update(dt, t);
@@ -302,13 +310,21 @@ class SeheeApp {
       });
     });
 
-    // 2. 상단 우측 버튼들
+    // 2. 상단 우측 단일 UI 토글 & 세로 투명 6아이콘 메뉴 (기본 접힘)
+    $('btn-ui-toggle').addEventListener('click', e => {
+      e.stopPropagation();
+      const isCurrentlyOpen = !$('top-menu-drawer').classList.contains('collapsed');
+      this.setTopMenuOpen(!isCurrentlyOpen);
+    });
+
     $('btn-briefing').addEventListener('click', () => this.runBriefing());
     $('btn-close-briefing').addEventListener('click', () => $('briefing-card').classList.add('hidden'));
 
-    $('btn-mood-ar').addEventListener('click', e => {
+    $('btn-mood').addEventListener('click', e => {
       e.stopPropagation();
-      $('mood-popover').classList.toggle('hidden');
+      const willOpen = $('mood-popover').classList.contains('hidden');
+      $('mood-popover').classList.toggle('hidden', !willOpen);
+      $('btn-mood').classList.toggle('toggle-on', willOpen);
     });
 
     $('quick-mood-grid').addEventListener('click', e => {
@@ -324,20 +340,10 @@ class SeheeApp {
 
     $('btn-options').addEventListener('click', () => {
       $('mood-popover').classList.add('hidden');
+      $('btn-mood').classList.remove('toggle-on');
       this._syncOptionsForm();
       this._populateVoiceSelect();
       $('modal-options').classList.remove('hidden');
-    });
-
-    $('btn-ui-hide').addEventListener('click', () => {
-      $('hud-layer').classList.add('hud-hidden');
-      $('btn-ui-restore').classList.remove('hidden');
-      $('mood-popover').classList.add('hidden');
-    });
-
-    $('btn-ui-restore').addEventListener('click', () => {
-      $('hud-layer').classList.remove('hud-hidden');
-      $('btn-ui-restore').classList.add('hidden');
     });
 
     // 호감도 뱃지 클릭 시 정보 토스트
@@ -457,8 +463,10 @@ class SeheeApp {
     // 팝오버 및 텍스트 입력창 외부 클릭 시 닫기
     document.addEventListener('click', e => {
       const pop = $('mood-popover');
-      if (!pop.classList.contains('hidden') && !pop.contains(e.target) && e.target.id !== 'btn-mood-ar') {
+      const moodBtn = $('btn-mood');
+      if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !moodBtn.contains(e.target)) {
         pop.classList.add('hidden');
+        moodBtn.classList.remove('toggle-on');
       }
       const chatForm = $('chat-input-form');
       const kbBtn = $('btn-keyboard');
@@ -1132,10 +1140,13 @@ class SeheeApp {
         break;
       }
       case 'open_mood_popover':
+        this.setTopMenuOpen(true);
         $('mood-popover').classList.remove('hidden');
+        $('btn-mood').classList.add('toggle-on');
         break;
       case 'close_mood_popover':
         $('mood-popover').classList.add('hidden');
+        $('btn-mood').classList.remove('toggle-on');
         break;
       case 'set_bloom':
         storage.update({ bloomEnabled: Boolean(cmd.enabled) });
@@ -1144,9 +1155,8 @@ class SeheeApp {
         if ($('opt-bloom-toggle')) $('opt-bloom-toggle').checked = Boolean(cmd.enabled);
         break;
       case 'set_ui_hidden':
-        $('hud-layer').classList.toggle('hud-hidden', Boolean(cmd.hidden));
-        $('btn-ui-restore').classList.toggle('hidden', !cmd.hidden);
-        if (cmd.hidden) $('mood-popover').classList.add('hidden');
+        // UI 숨김/표시는 오직 상단 6개 세로 메뉴에만 적용 (좌상단·우측 3아이콘·하단 3요소 항상 유지)
+        this.setTopMenuOpen(!Boolean(cmd.hidden));
         break;
       case 'open_pose_drawer':
         $('pose-drawer').classList.remove('hidden');
@@ -1159,6 +1169,7 @@ class SeheeApp {
         $('modal-options').classList.add('hidden');
         $('briefing-card').classList.add('hidden');
         $('mood-popover').classList.add('hidden');
+        $('btn-mood').classList.remove('toggle-on');
         $('pose-drawer').classList.add('hidden');
         $('dock-pose').classList.remove('active');
         break;
@@ -1190,6 +1201,23 @@ class SeheeApp {
   }
 
   // ================= 핵심 액션 =================
+  /**
+   * 상단 우측 세로 6아이콘 메뉴 펼침/접힘 제어 (다른 HUD 요소는 항상 유지)
+   */
+  setTopMenuOpen(open) {
+    const drawer = $('top-menu-drawer');
+    const toggleBtn = $('btn-ui-toggle');
+    if (!drawer || !toggleBtn) return;
+    drawer.classList.toggle('collapsed', !open);
+    drawer.setAttribute('aria-hidden', String(!open));
+    toggleBtn.classList.toggle('open', Boolean(open));
+    toggleBtn.setAttribute('aria-expanded', String(Boolean(open)));
+    if (!open) {
+      $('mood-popover')?.classList.add('hidden');
+      $('btn-mood')?.classList.remove('toggle-on');
+    }
+  }
+
   setMood(moodId) {
     if (!MOOD_PRESETS[moodId]) return;
     storage.update({ mood: moodId });
