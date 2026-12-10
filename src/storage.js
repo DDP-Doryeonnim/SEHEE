@@ -33,7 +33,6 @@ function createDefaultState() {
     activeCharacterId: defaultCharId,
     ttsEnabled: true,
     handsFree: false,
-    localActionAiReply: true,
     bloomEnabled: false,
     mood: 'day',
     bgmVolume: 0,
@@ -88,9 +87,6 @@ class StorageManager {
       merged.model = (typeof parsed.model === 'string' && parsed.model.trim())
         ? parsed.model.trim()
         : APP_CONSTANTS.DEFAULT_MODEL;
-      merged.localActionAiReply = typeof parsed.localActionAiReply === 'boolean'
-        ? parsed.localActionAiReply
-        : true;
 
       // 활성 캐릭터 슬롯 무결성 보정
       const cid = merged.activeCharacterId || APP_CONSTANTS.DEFAULT_CHARACTER_ID;

@@ -12,6 +12,7 @@ import {
   TOUCH_PART_META,
   MOOD_PRESETS,
   MOOD_ORDER,
+  getFreeModelTier,
   getAffectionLevelInfo
 } from './config.js';
 import { getCharacterRoster, getCharacterById } from './characters.js';
@@ -20,7 +21,7 @@ import { storage } from './storage.js';
 import { memory } from './memory.js';
 import { Scene3D } from './scene3d.js';
 import { CharacterController } from './character.js';
-import { VoiceManager } from './voice.js';
+import { VoiceManager, VoiceOrbRenderer } from './voice.js';
 import { GeminiAIClient } from './ai.js';
 import { generateBriefing, PomodoroTimer, MiniGameEngine, routeAssistantCommand } from './tools.js';
 
@@ -55,14 +56,10 @@ class SeheeApp {
     // 앱 부팅 시 저장된 API 키가 있으면 토큰 소모 없이 GET /v1beta/models 1회만 호출해 콤보박스 로드
     this._bootstrapApiModels();
 
-    // 60fps 메인 루프 가동
+    // 60fps 메인 루프 가동 (침묵 대기 원칙: 부팅 시 선제 발화·자동 인사 자막 출력 없음)
     this.scene3d.startLoop((dt, t) => {
       this.character.update(dt, t);
     });
-
-    // 첫 인사 자막 표시 (자동 재생 정책 준수: 첫 터치 전에는 자막만 표시)
-    const greet = this.activeChar.greetings?.[this.charState.personality] || '안녕! 기다리고 있었어.';
-    this.showSubtitle(greet);
   }
 
   _initCore() {
@@ -74,10 +71,17 @@ class SeheeApp {
       onStatusChange: info => this._renderAiStatus(info)
     });
 
+    this.orb = new VoiceOrbRenderer($('voice-orb-canvas'));
+
     this.voice = new VoiceManager({
       onTalkingChange: talking => {
         if (!this.manualLipsyncTest) {
           this.character.setTalking(talking);
+        }
+        if (talking) {
+          this._setOrbState('speaking');
+        } else {
+          this._setOrbState(this.voice.isListening ? 'listening' : (this.aiBusy ? 'thinking' : 'standby'));
         }
         // 발화가 끝나고 자동 복귀 예약 중이면 최소 동작 유지 시간 보장 후 자연스럽게 대기 자세 복귀
         if (!talking && this.pendingReturnToIdle && !this.manualPoseLocked) {
@@ -86,9 +90,13 @@ class SeheeApp {
         }
       },
       onListenStateChange: (listening, interim) => {
-        $('btn-mic').classList.toggle('listening', listening);
-        $('mic-wave-bar').classList.toggle('hidden', !listening);
-        $('mic-interim-text').textContent = interim || '듣고 있어요...';
+        $('voice-interim-chip').classList.toggle('hidden', !listening);
+        $('voice-interim-text').textContent = interim || '듣고 있어요...';
+        if (listening) {
+          this._setOrbState('listening');
+        } else if (!this.aiBusy && !this.voice.isSpeaking) {
+          this._setOrbState('standby');
+        }
       },
       onTranscript: text => {
         this.handleUserInput(text);
@@ -394,12 +402,21 @@ class SeheeApp {
       }
     });
 
-    // 5. 하단 액션 바 (마이크 / 키보드 / 비전)
-    $('btn-mic').addEventListener('click', () => {
+    // 5. 하단 초미니멀 3요소 독 (좌: 카메라 / 중: 파란 물결 오브 / 우: 키보드)
+    $('voice-orb').addEventListener('click', () => {
+      this.voice.unlockAudio();
+      // 세희가 발화 중이면 즉시 발화 중단 후 standby 복귀
+      if (this.voice.isSpeaking) {
+        this.voice.stopSpeaking();
+        this._setOrbState('standby');
+        return;
+      }
+      if (this.aiBusy) return;
       this.voice.startListening();
     });
 
-    $('btn-keyboard').addEventListener('click', () => {
+    $('btn-keyboard').addEventListener('click', e => {
+      e.stopPropagation();
       const form = $('chat-input-form');
       const willOpen = form.classList.contains('hidden');
       this.openKeyboardInput(willOpen);
@@ -411,6 +428,7 @@ class SeheeApp {
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
+      this.openKeyboardInput(false);
       this.handleUserInput(text);
     });
 
@@ -436,11 +454,16 @@ class SeheeApp {
       });
     });
 
-    // 팝오버 외부 클릭 닫기
+    // 팝오버 및 텍스트 입력창 외부 클릭 시 닫기
     document.addEventListener('click', e => {
       const pop = $('mood-popover');
       if (!pop.classList.contains('hidden') && !pop.contains(e.target) && e.target.id !== 'btn-mood-ar') {
         pop.classList.add('hidden');
+      }
+      const chatForm = $('chat-input-form');
+      const kbBtn = $('btn-keyboard');
+      if (!chatForm.classList.contains('hidden') && !chatForm.contains(e.target) && !kbBtn.contains(e.target)) {
+        this.openKeyboardInput(false);
       }
     });
 
@@ -567,7 +590,10 @@ class SeheeApp {
       $('opt-api-key').value = '';
       storage.update({ apiKey: '', model: APP_CONSTANTS.DEFAULT_MODEL });
       this.state = storage.getState();
+      this.ai.lightPool = [];
+      this.ai.deepPool = [];
       this.ai.availableModels = [];
+      this.ai.resetCooldown('');
       this.ai.setKeyValidated(false, '');
       this._renderModelSelect([], APP_CONSTANTS.DEFAULT_MODEL);
       this._setApiValidBadge('empty', '미입력');
@@ -658,13 +684,7 @@ class SeheeApp {
     // 쿨다운 초기화
     $('btn-reset-cooldown').addEventListener('click', () => {
       this.ai.resetCooldown(this.state.apiKey);
-      this._setApiHelperMsg('휴식 쿨다운이 초기화되었습니다.', true);
-    });
-
-    // 로컬 명령 시 AI 짧은 대답 ON/OFF 토글
-    $('opt-local-ai-reply').addEventListener('change', e => {
-      storage.update({ localActionAiReply: e.target.checked });
-      this.state = storage.getState();
+      this._setApiHelperMsg('모든 모델의 쿨다운이 초기화되었습니다.', true);
     });
 
     // 캐릭터 변경
@@ -753,7 +773,10 @@ class SeheeApp {
       this.ai.clearHistory();
       this.ai.resetCooldown('');
       storage.resetAll();
+      this.ai.lightPool = [];
+      this.ai.deepPool = [];
       this.ai.availableModels = [];
+      this.ai.resetCooldown('');
       this.ai.setKeyValidated(false, '');
       this._renderModelSelect([], APP_CONSTANTS.DEFAULT_MODEL);
       this._setApiValidBadge('empty', '미입력');
@@ -826,6 +849,14 @@ class SeheeApp {
     }
   }
 
+  _setOrbState(state) {
+    if (this.orb) this.orb.setState(state);
+    const btn = $('voice-orb');
+    if (!btn) return;
+    btn.classList.remove('state-standby', 'state-listening', 'state-thinking', 'state-speaking');
+    btn.classList.add(`state-${state}`);
+  }
+
   _renderModelSelect(models = [], selectedId = APP_CONSTANTS.DEFAULT_MODEL) {
     const sel = $('opt-model');
     if (!sel) return;
@@ -834,10 +865,12 @@ class SeheeApp {
     const defId = APP_CONSTANTS.DEFAULT_MODEL;
     if (!Array.isArray(models) || models.length === 0) {
       const opt = document.createElement('option');
-      opt.value = selectedId || defId;
-      opt.textContent = (selectedId || defId) === defId
-        ? `${defId} (기본 권장)`
-        : `${selectedId} (기본)`;
+      const fallbackId = selectedId || defId;
+      const tierTag = getFreeModelTier(fallbackId) === 'deep' ? '[3순위 심화]' : '[2순위 경량]';
+      opt.value = fallbackId;
+      opt.textContent = fallbackId === defId
+        ? `${tierTag} ${defId} (기본 권장)`
+        : `${tierTag} ${fallbackId}`;
       sel.appendChild(opt);
       sel.value = opt.value;
       return;
@@ -845,10 +878,13 @@ class SeheeApp {
 
     models.forEach(m => {
       const opt = document.createElement('option');
+      const tierTag = m.tier === 'deep' ? '[3순위 심화]' : '[2순위 경량]';
       opt.value = m.id;
       opt.textContent = m.id === defId
-        ? `${m.id} (기본 권장)`
-        : (m.displayName && m.displayName !== m.id ? `${m.id} — ${m.displayName}` : m.id);
+        ? `${tierTag} ${m.id} (기본 권장)`
+        : (m.displayName && m.displayName !== m.id
+          ? `${tierTag} ${m.id} — ${m.displayName}`
+          : `${tierTag} ${m.id}`);
       sel.appendChild(opt);
     });
 
@@ -874,7 +910,6 @@ class SeheeApp {
 
     $('opt-api-key').value = this.state.apiKey || '';
     this._renderModelSelect(this.ai.availableModels, this.state.model || APP_CONSTANTS.DEFAULT_MODEL);
-    $('opt-local-ai-reply').checked = this.state.localActionAiReply !== false;
     $('opt-character').value = this.activeChar.id;
     $('opt-personality').value = this.charState.personality || 'innocent';
     $('opt-tts-toggle').checked = Boolean(this.state.ttsEnabled);
@@ -1343,7 +1378,7 @@ class SeheeApp {
   }
 
   /**
-   * 사용자 음성/텍스트 입력 통합 파이프라인 (Tier A / Tier B / Tier C 3단계 API 최소화)
+   * 사용자 음성/텍스트 입력 통합 파이프라인 (1순위 로컬 0ms · 2순위 경량 풀 · 3순위 심화 풀)
    */
   async handleUserInput(rawText) {
     const text = String(rawText || '').trim();
@@ -1352,7 +1387,7 @@ class SeheeApp {
     this.voice.unlockAudio();
     this.state = storage.getState();
 
-    // 1) Tier A & Tier B 통합 로컬 명령 라우팅
+    // [1순위] 모든 자체 기능 명령 & 추임새/칭찬 즉답 — API 호출 0회, 0ms 즉시 실행
     const toolResult = await routeAssistantCommand(text, {
       miniGame: this.miniGame,
       pomodoro: this.pomodoro,
@@ -1365,54 +1400,20 @@ class SeheeApp {
     if (toolResult && toolResult.handled) {
       this._renderGameBanner();
       this.addAffection(1);
-
-      // [Tier A] 순수 UI/시스템/미니게임 — API 호출 0회, 즉시 로컬 실행 및 안내
-      if (toolResult.tier === 'A') {
-        this.performResponse(toolResult.text, toolResult.pose, toolResult.expr, toolResult.motion || null);
-        return;
-      }
-
-      // [Tier B] 1차 자체 기능 0ms 선실행 완료 (포즈/모션/표정 즉시 적용)
-      this._applyVisualAction(
+      this._renderAiStatus({ state: 'ready', label: '1순위 로컬' });
+      this.performResponse(
+        toolResult.text,
         toolResult.pose,
         toolResult.expr,
         toolResult.motion || null,
         { updateCamera: Boolean(toolResult.updateCamera) }
       );
-
-      // [Tier B] 2차 초경량 API 짧은 대답 (토글 ON + 키 검증 완료 + 쿨다운 아님 + 온라인일 때만 호출)
-      const canShortAi =
-        this.state.localActionAiReply !== false &&
-        Boolean(this.state.apiKey) &&
-        this.ai.keyValidated &&
-        !this.ai.isInCooldown() &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false);
-
-      if (!canShortAi) {
-        this.speakAndShow(toolResult.text);
-        return;
-      }
-
-      this.aiBusy = true;
-      try {
-        const shortReply = await this.ai.generateShortActionReply({
-          userInput: text,
-          actionSummary: toolResult.actionSummary || toolResult.text,
-          apiKey: this.state.apiKey,
-          model: this.state.model,
-          character: this.activeChar,
-          personality: this.charState.personality
-        });
-        this.speakAndShow(shortReply || toolResult.text);
-      } finally {
-        this.aiBusy = false;
-      }
       return;
     }
 
-    // 2) [Tier C] 풀 Gemini 무료 REST API 호출 (일반 대화·미등록 창의 행동 / 실패 시 로컬 폴백)
+    // [2순위 경량 풀 / 3순위 심화 풀] 자동 복잡도 판별 + 모델별 429 자동 순환 + 전체 소진 시 1순위 20종 폴백
     this.aiBusy = true;
-    this.showSubtitle('생각 중이야...');
+    this._setOrbState('thinking');
 
     try {
       const result = await this.ai.sendMessage({
@@ -1428,17 +1429,20 @@ class SeheeApp {
       this.performResponse(result.text, result.pose, result.expr, result.motion || null);
     } finally {
       this.aiBusy = false;
+      if (!this.voice.isSpeaking && !this.voice.isListening) {
+        this._setOrbState('standby');
+      }
     }
   }
 
   /**
-   * 이미지 비전 인식 처리
+   * 이미지 비전 인식 처리 (자동 3순위 심화 풀 배정)
    */
   async handleVisionFile(file) {
     if (!file || this.aiBusy) return;
     this.voice.unlockAudio();
+    this.state = storage.getState();
 
-    // 이미지 크기 리사이즈(최대 1024px) 후 base64 인코딩하여 모바일 전송 최적화
     const { base64, mimeType } = await this._compressImageToBase64(file);
     if (!base64) {
       this.showToast('이미지를 읽지 못했습니다.');
@@ -1446,11 +1450,11 @@ class SeheeApp {
     }
 
     this.aiBusy = true;
-    this.showSubtitle('사진을 살펴보고 있어...');
+    this._setOrbState('thinking');
 
     try {
-      const result = await this.ai.sendMessage({
-        userText: '이 사진을 보고 뭐가 보이는지 다정하고 자연스럽게 1~2문장으로 설명해 줘.',
+      const result = await this.ai.analyzeImage({
+        userText: '이 사진을 보고 뭐가 보이는지 다정하고 자연스럽게 설명해 줘.',
         imageBase64: base64,
         imageMimeType: mimeType,
         apiKey: this.state.apiKey,
@@ -1472,6 +1476,9 @@ class SeheeApp {
       }
     } finally {
       this.aiBusy = false;
+      if (!this.voice.isSpeaking && !this.voice.isListening) {
+        this._setOrbState('standby');
+      }
     }
   }
 

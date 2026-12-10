@@ -166,6 +166,35 @@ export const TOUCH_DIALOGUES = {
 };
 
 /**
+ * 1순위 초고속 로컬 즉답 풀 (단순 추임새 · 감사 · 칭찬 — API 호출 0회)
+ */
+export const QUICK_REACTION_DIALOGUES = {
+  ack: [
+    { text: '응! 언제든 편하게 말해줘.', pose: 'idle', expr: 'smile' },
+    { text: '알았어! 다음엔 뭐 해볼까?', pose: 'wave', expr: 'smile' },
+    { text: '오케이~ 나 준비돼 있어!', pose: 'model', expr: 'wink' },
+    { text: '좋아! 내가 바로 옆에서 듣고 있어.', pose: 'idle', expr: 'happy' }
+  ],
+  thanks: [
+    { text: '별말씀을! 도움이 됐다니 나도 기분 좋다.', pose: 'bow', expr: 'happy' },
+    { text: '천만에! 언제든지 또 불러줘.', pose: 'wave', expr: 'smile' },
+    { text: '고맙다고 해주니까 괜히 뿌듯하네, 헤헤!', pose: 'shy', expr: 'happy' },
+    { text: '나한테 고마워할 필요 없어~ 우리 사이잖아!', pose: 'model', expr: 'wink' }
+  ],
+  praise: [
+    { text: '어머, 그렇게 칭찬해 주면 나 부끄러워지잖아!', pose: 'shy', expr: 'shy' },
+    { text: '정말? 헤헤, 오늘 기분 최고야!', pose: 'dance', expr: 'happy' },
+    { text: '고마워! 더 예쁜 모습 많이 보여줄게.', pose: 'model', expr: 'wink' },
+    { text: '우와, 칭찬 받으니까 힘이 확 나네!', pose: 'wave', expr: 'happy' }
+  ],
+  effort: [
+    { text: '너도 정말 수고 많았어! 잠깐 숨 좀 돌려.', pose: 'bow', expr: 'smile' },
+    { text: '고생했어! 기지개 한 번 쭉 켜볼까?', pose: 'stretch', expr: 'happy' },
+    { text: '응, 나도 즐거웠어! 쉬고 싶을 땐 말해줘.', pose: 'idle', expr: 'smile' }
+  ]
+};
+
+/**
  * 포모도로 및 호감도 이벤트 대사
  */
 export const EVENT_DIALOGUES = {
@@ -233,6 +262,21 @@ const touchDecks = {
   hand: new ShuffleDeck(TOUCH_DIALOGUES.hand),
   waist: new ShuffleDeck(TOUCH_DIALOGUES.waist)
 };
+
+const quickReactionDecks = {
+  ack: new ShuffleDeck(QUICK_REACTION_DIALOGUES.ack),
+  thanks: new ShuffleDeck(QUICK_REACTION_DIALOGUES.thanks),
+  praise: new ShuffleDeck(QUICK_REACTION_DIALOGUES.praise),
+  effort: new ShuffleDeck(QUICK_REACTION_DIALOGUES.effort)
+};
+
+/**
+ * 1순위 단순 추임새·감사·칭찬 즉답 꺼내기 (직전 중복 방지)
+ */
+export function pickQuickReaction(category = 'ack') {
+  const deck = quickReactionDecks[category] || quickReactionDecks.ack;
+  return deck.next();
+}
 
 /**
  * 상황별 로컬 폴백 대사 꺼내기

@@ -10,13 +10,128 @@ export const APP_CONSTANTS = {
   DEFAULT_MODEL: 'gemini-2.5-flash-lite',
   DEFAULT_CHARACTER_ID: 'char_01',
   AI_TIMEOUT_MS: 8000,
-  AI_COOLDOWN_MS: 60000, // 429 한도 초과 시 60초 휴식 모드
-  MAX_HISTORY_TURNS: 6,  // 최근 6턴 (3왕복) 컨텍스트 제한
+  AI_COOLDOWN_MS: 60000, // 모델별 429 한도 초과 시 최소 60초 백오프
+  LIGHT_HISTORY_TURNS: 4, // 2순위 경량 풀 최근 4턴(2왕복)
+  MAX_HISTORY_TURNS: 6,   // 3순위 심화 풀 최근 6턴(3왕복)
   TOUCH_COOLDOWN_MS: 1500,
   TOUCH_DRAG_THRESHOLD_PX: 8,
   SUBTITLE_FADE_MS: 5000,
   BGM_URL: './assets/audio/bgm.mp3'
 };
+
+/**
+ * 무료 전용 모델 정책 (유료 전용·비대화 모델 원천 차단 + 2순위 경량 / 3순위 심화 분류)
+ */
+export const FREE_MODEL_POLICY = {
+  BLOCKED_PAID_KEYWORDS: ['neon', 'carbon', 'argon', 'pro', 'ultra'],
+  BLOCKED_SPECIAL_KEYWORDS: [
+    '-image', '-tts', 'computer-use', 'customtools',
+    'embedding', 'aqa', 'robotics', 'veo', 'imagen', 'lyria', 'live'
+  ],
+  LIGHT_PRIORITY: [
+    'gemini-2.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3.5-flash-lite'
+  ],
+  DEEP_PRIORITY: [
+    'gemini-2.5-flash',
+    'gemini-3-flash-preview',
+    'gemini-3.5-flash',
+    'gemini-3.6-flash',
+    'gemini-3.8-flash',
+    'gemini-4-hydrogen'
+  ]
+};
+
+/**
+ * 무료 전용 채팅 모델 여부 판별 (이중 필터: 유료·특수 모델 원천 차단 + 허용 계열 검증)
+ */
+export function isAllowedFreeChatModel(rawModelId = '') {
+  const id = String(rawModelId || '').replace(/^models\//, '').trim().toLowerCase();
+  if (!id) return false;
+
+  // 1) 유료 전용 키워드 원천 차단 (토큰 경계 또는 포함 검사)
+  for (const kw of FREE_MODEL_POLICY.BLOCKED_PAID_KEYWORDS) {
+    const re = new RegExp(`(?:^|[-_.])${kw}(?:$|[-_.0-9])`, 'i');
+    if (re.test(id)) return false;
+  }
+
+  // 2) 비대화·특수 모델 원천 차단
+  for (const kw of FREE_MODEL_POLICY.BLOCKED_SPECIAL_KEYWORDS) {
+    if (id.includes(kw)) return false;
+  }
+
+  // 3) 허용 무료 계열: flash-lite / gemma-4 / 무료 표준 flash / gemini-4-hydrogen
+  const isLight = id.includes('flash-lite') || id.startsWith('gemma-4');
+  const isDeep = (!id.includes('flash-lite') && id.includes('flash')) || id === 'gemini-4-hydrogen' || id.startsWith('gemini-4-hydrogen-');
+  return isLight || isDeep;
+}
+
+/**
+ * 무료 허용 모델을 2순위 경량 풀('light') / 3순위 심화 풀('deep')로 분류
+ */
+export function getFreeModelTier(rawModelId = '') {
+  const id = String(rawModelId || '').replace(/^models\//, '').trim().toLowerCase();
+  if (!isAllowedFreeChatModel(id)) return null;
+  if (id.includes('flash-lite') || id.startsWith('gemma-4')) return 'light';
+  return 'deep';
+}
+
+/**
+ * 무료 허용 모델 풀 정렬 (2순위 경량 풀 & 3순위 심화 풀 우선순위 적용)
+ */
+export function partitionAndSortFreeModels(models = []) {
+  const light = [];
+  const deep = [];
+  const seen = new Set();
+
+  for (const item of models) {
+    const id = String(item?.id || item || '').replace(/^models\//, '').trim();
+    const low = id.toLowerCase();
+    if (!id || seen.has(low)) continue;
+    const tier = getFreeModelTier(id);
+    if (!tier) continue;
+    seen.add(low);
+
+    const entry = {
+      id,
+      displayName: String(item?.displayName || id).trim(),
+      tier
+    };
+    if (tier === 'light') light.push(entry);
+    else deep.push(entry);
+  }
+
+  const lightOrder = FREE_MODEL_POLICY.LIGHT_PRIORITY;
+  light.sort((a, b) => {
+    const ia = lightOrder.indexOf(a.id.toLowerCase());
+    const ib = lightOrder.indexOf(b.id.toLowerCase());
+    const ga = a.id.toLowerCase().startsWith('gemma-4') ? 1 : 0;
+    const gb = b.id.toLowerCase().startsWith('gemma-4') ? 1 : 0;
+    if (ia !== -1 || ib !== -1) {
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    }
+    if (ga !== gb) return ga - gb;
+    return a.id.localeCompare(b.id);
+  });
+
+  const deepOrder = FREE_MODEL_POLICY.DEEP_PRIORITY;
+  deep.sort((a, b) => {
+    const ia = deepOrder.indexOf(a.id.toLowerCase());
+    const ib = deepOrder.indexOf(b.id.toLowerCase());
+    if (ia !== -1 || ib !== -1) {
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    }
+    return a.id.localeCompare(b.id);
+  });
+
+  return { light, deep, all: [...light, ...deep] };
+}
 
 export const CAMERA_PRESETS = [
   { id: 'full', label: '전신' },

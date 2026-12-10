@@ -73,14 +73,14 @@ export function needsMotionSchema(userText = '') {
 
 /**
  * Gemini 시스템 프롬프트 조립
- * - 캐릭터 페르소나 + 성격 프리셋 + 장기 기억 + [POSE:...][EXPR:...] 규칙
- * - includeMotionSchema=true일 때만 18관절 [MOTION:{...}] JSON 스키마 포함 (일반 대화 토큰 절감)
+ * - tier === 2 (2순위 경량): 1~2문장 짧은 일상 대화, [POSE][EXPR]만 포함, 18관절 스키마·장기기억 제외
+ * - tier === 3 (3순위 심화): 2~4문장 충실한 답변, 장기기억 주입, 창의 동작 시에만 18관절 스키마 포함
  */
 export function buildCharacterSystemPrompt(
   character,
   personalityKey,
   memoryContext = '',
-  { includeMotionSchema = false } = {}
+  { tier = 2, includeMotionSchema = false } = {}
 ) {
   const p = PERSONALITY_PRESETS[personalityKey] || PERSONALITY_PRESETS.innocent;
   const lines = [
@@ -92,7 +92,7 @@ export function buildCharacterSystemPrompt(
     '예시: [POSE:WAVE][EXPR:SMILE] 안녕! 오늘 기분 좋아 보이네.'
   ];
 
-  if (includeMotionSchema) {
+  if (tier === 3 && includeMotionSchema) {
     lines.push(
       '2. 사용자가 특정 동작·운동·흉내·자세(예: 좀비 걷기, 기타 치기, 골프 스윙, 수영, 비행기, 발레, 고양이 자세 등)를 요청하면 [EXPR:...] 바로 뒤에 [MOTION:{...}] 1줄 JSON을 추가해 실제 3D 관절을 움직여.',
       '   - 내장 프리셋 일치 시: [MOTION:{"preset":"jump|dog_crawl|cobra_stretch|superman_extension|bench_press|squat|pushup|plank|jumping_jack|kick|punch|yoga_tree|spin|run|heart|cheer"}]',
@@ -101,14 +101,20 @@ export function buildCharacterSystemPrompt(
     );
   }
 
-  lines.push(
-    '3. 대사는 반드시 1~2문장의 자연스러운 한국어 구어체로 짧게 작성해.',
-    '4. 대사 본문 안에 괄호 행동 묘사나 별표(*)를 넣지 마.'
-  );
-
-  if (memoryContext && memoryContext.trim()) {
-    lines.push('[사용자에 대한 장기 기억 — 자연스럽게 참고하되 과장하지 말 것]');
-    lines.push(memoryContext.trim());
+  if (tier === 3) {
+    lines.push(
+      '3. 대사는 자연스러운 한국어 구어체로 2~4문장 이내로 핵심을 알기 쉽고 충실하게 설명해.',
+      '4. 대사 본문 안에 괄호 행동 묘사나 별표(*)를 넣지 마.'
+    );
+    if (memoryContext && memoryContext.trim()) {
+      lines.push('[사용자에 대한 장기 기억 — 자연스럽게 참고하되 과장하지 말 것]');
+      lines.push(memoryContext.trim());
+    }
+  } else {
+    lines.push(
+      '3. 대사는 반드시 1~2문장의 짧고 자연스러운 한국어 구어체로만 답해.',
+      '4. 대사 본문 안에 괄호 행동 묘사나 별표(*)를 넣지 마.'
+    );
   }
 
   return lines.join('\n');

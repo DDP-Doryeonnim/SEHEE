@@ -136,44 +136,44 @@
       </div>
     </div>
 
-    <!-- 하단 바: 자막 말풍선 · 마이크 파형 · 키보드 입력 · 메인 액션 바 -->
+    <!-- 하단 바: 자막 말풍선 · 실시간 인식 칩 · 슬라이드업 키보드 입력 · 초미니멀 3요소 독 -->
     <div class="bottom-hud">
-      <!-- 세희 자막 말풍선 -->
+      <!-- 세희 자막 말풍선 (대기 시 숨김 · 사용자 명령 시에만 표시) -->
       <div id="subtitle-bubble" class="subtitle-bubble hidden" aria-live="polite">
         <span class="subtitle-speaker" id="subtitle-speaker">세희</span>
         <span id="subtitle-text"></span>
       </div>
 
-      <!-- 음성 인식 파형 & 중간 텍스트 -->
-      <div id="mic-wave-bar" class="mic-wave-bar hidden">
-        <div class="wave-bars" aria-hidden="true">
-          <span></span><span></span><span></span><span></span><span></span>
-        </div>
-        <span id="mic-interim-text">듣고 있어요...</span>
+      <!-- 실시간 음성 인식 중간 텍스트 칩 (듣는 중에만 표시) -->
+      <div id="voice-interim-chip" class="voice-interim-chip hidden" aria-live="polite">
+        <span id="voice-interim-text">듣고 있어요...</span>
       </div>
 
-      <!-- 키보드 텍스트 입력 바 -->
+      <!-- 키보드 텍스트 입력 바 (오브 바로 위 슬라이드 업) -->
       <form id="chat-input-form" class="chat-input-bar hidden" autocomplete="off">
-        <input id="chat-input" type="text" placeholder="세희에게 말 걸기... (예: 브리핑해줘, 메모해줘)" maxlength="240" />
+        <input id="chat-input" type="text" placeholder="세희에게 말 걸기..." maxlength="240" />
         <button type="submit" class="send-btn">전송</button>
       </form>
 
-      <!-- 하단 메인 액션 바 -->
+      <!-- 초미니멀 3요소 하단 독: [카메라 순수 아이콘] — [파란 물결 오브] — [키보드 순수 아이콘] -->
       <div class="bottom-action-bar">
-        <button id="btn-vision" class="circle-side-btn" type="button" title="이미지 비전 인식">
-          <span>📷</span>
-          <small>비전</small>
+        <button id="btn-vision" class="pure-icon-btn" type="button" aria-label="사진 비전 인식" title="사진 비전 인식">
+          <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+            <circle cx="12" cy="13" r="4"></circle>
+          </svg>
         </button>
         <input id="vision-file-input" type="file" accept="image/*" class="sr-only" />
 
-        <button id="btn-mic" class="mic-main-btn" type="button" aria-label="마이크로 말하기">
-          <span class="mic-ring"></span>
-          <span class="mic-icon">🎙️</span>
+        <button id="voice-orb" class="voice-orb-btn" type="button" aria-label="음성 대화 오브" title="탭하여 말하기 / 발화 중지">
+          <canvas id="voice-orb-canvas" width="96" height="58"></canvas>
         </button>
 
-        <button id="btn-keyboard" class="circle-side-btn" type="button" title="키보드 입력 토글">
-          <span>⌨️</span>
-          <small>입력</small>
+        <button id="btn-keyboard" class="pure-icon-btn" type="button" aria-label="키보드 텍스트 입력" title="키보드 텍스트 입력">
+          <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
+            <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12.5h.01M10 12.5h.01M14 12.5h.01M18 12.5h.01M8 16h8"></path>
+          </svg>
         </button>
       </div>
     </div>
@@ -293,18 +293,14 @@
             <span id="api-valid-badge" class="api-valid-badge empty">미입력</span>
           </div>
 
-          <label class="field-label mt-10" for="opt-model">사용 가능한 Gemini 모델</label>
+          <label class="field-label mt-10" for="opt-model">무료 Gemini 모델 (유료·특수 모델 자동 차단)</label>
           <select id="opt-model">
-            <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (기본 권장)</option>
+            <option value="gemini-2.5-flash-lite">[2순위 경량] gemini-2.5-flash-lite (기본 권장)</option>
           </select>
 
           <div class="btn-row mt-10">
             <button id="btn-test-api" class="hud-btn" type="button">선택 모델 연결 테스트</button>
             <button id="btn-reset-cooldown" class="hud-btn" type="button">쿨다운 초기화</button>
-          </div>
-          <div class="toggle-row mt-10">
-            <span>로컬 명령 시 AI 짧은 대답 사용 (ON/OFF)</span>
-            <input id="opt-local-ai-reply" type="checkbox" checked />
           </div>
           <div id="api-test-msg" class="helper-msg"></div>
         </section>
