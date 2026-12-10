@@ -154,7 +154,9 @@ export const INTERACTION_REACTIONS = {
       { text: '부드럽게 쓸어내리는 손길에 마음이 다 풀리는 기분이야.', expr: 'bliss', pose: 'idle', microMotion: 'head_tilt' },
       { text: '그렇게 예뻐해 주면 나 진짜 버릇 나빠진다? 그래도 좋아.', expr: 'flustered', pose: 'shy', microMotion: 'shy_avert' },
       { text: '오늘은 왠지 너한테 맘껏 어리광 부리고 싶어지네~', expr: 'playful', pose: 'idle', microMotion: 'nuzzle' },
-      { text: '머릿결 흐트러져도 괜찮아, 네가 쓰다듬어 주는 거라면.', expr: 'affectionate', pose: 'idle', microMotion: 'happy_nod' }
+      { text: '머릿결 흐트러져도 괜찮아, 네가 쓰다듬어 주는 거라면.', expr: 'affectionate', pose: 'idle', microMotion: 'happy_nod' },
+      { text: '있잖아… 이렇게 머리 쓰다듬 받는 시간이 제일 포근해.', expr: 'bliss', pose: 'idle', microMotion: 'nuzzle' },
+      { text: '볼까지 빨개지잖아… 그래도 손 떼면 서운할 것 같아.', expr: 'shy', pose: 'shy', microMotion: 'shy_avert' }
     ]
   },
   face: {
@@ -416,6 +418,15 @@ const quickReactionDecks = {
   praise: new ShuffleDeck(QUICK_REACTION_DIALOGUES.praise),
   effort: new ShuffleDeck(QUICK_REACTION_DIALOGUES.effort)
 };
+
+const headPetRewardDeck = new ShuffleDeck(INTERACTION_REACTIONS.head.pet);
+
+/**
+ * 머리 쓰담쓰담(25초 쿨다운 보상용) 다정·수줍은 대사 꺼내기 (직전 중복 방지)
+ */
+export function pickHeadPetDialogue() {
+  return headPetRewardDeck.next();
+}
 
 /**
  * 부위(head/face/body/arms/hand/legs) · 제스처(tap/pet)별 비중복 랜덤 리액션 꺼내기

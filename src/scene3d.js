@@ -27,6 +27,7 @@ export class Scene3D {
     this.arVideoEl = null;
 
     this.currentCamMode = 'full';
+    this.cameraLocked = false;
     this.camLerpActive = false;
     this.camGoalPos = new THREE.Vector3(0.26, 1.18, 3.2);
     this.camGoalTarget = new THREE.Vector3(0, 0.88, 0);
@@ -149,6 +150,7 @@ export class Scene3D {
     };
 
     dom.addEventListener('touchstart', e => {
+      if (this.cameraLocked) return;
       if (e.touches.length === 2) {
         this.camLerpActive = false;
         const info = getTwoInfo(e.touches);
@@ -160,6 +162,7 @@ export class Scene3D {
     }, { passive: true });
 
     dom.addEventListener('touchmove', e => {
+      if (this.cameraLocked) return;
       if (e.touches.length !== 2 || !prevMid) return;
       const info = getTwoInfo(e.touches);
       const dx = info.midX - prevMid.x;
@@ -325,6 +328,26 @@ export class Scene3D {
   setBloom(enabled) {
     this.bloomEnabled = Boolean(enabled);
     if (this.bloomEnabled) this._ensureComposer();
+  }
+
+  /**
+   * 머리 쓰담쓰담 등 단일 제스처 중 카메라 회전 일시 잠금/해제
+   */
+  setCameraLock(locked) {
+    this.cameraLocked = Boolean(locked);
+    if (this.controls) {
+      this.controls.enabled = !this.cameraLocked;
+    }
+  }
+
+  /**
+   * 스툴 존재 시 상판 월드 Y 높이 반환 (사물 비생성 시 null 반환)
+   */
+  getStoolTopY() {
+    if (this.studioStool && this.studioStool.visible) {
+      return 0.4545;
+    }
+    return null;
   }
 
   /**

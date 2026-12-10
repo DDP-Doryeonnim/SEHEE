@@ -11,9 +11,22 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { OUTFIT_TINTS, VALID_POSES, VALID_EXPRS } from './config.js';
+import { OUTFIT_LIST, OUTFIT_TINTS, VALID_POSES, VALID_EXPRS } from './config.js';
 
 const damp = (cur, target, k) => cur + (target - cur) * k;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const easeInOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+
+const VALID_OUTFIT_IDS = new Set(OUTFIT_LIST.map(o => o.id));
+const LOW_POSE_SET = new Set(['sit_chair', 'sit_floor', 'lie_back', 'lie_side']);
+
+function lerpArr3(a, b, alpha) {
+  return [
+    a[0] + (b[0] - a[0]) * alpha,
+    a[1] + (b[1] - a[1]) * alpha,
+    a[2] + (b[2] - a[2]) * alpha
+  ];
+}
 
 function lerpRot(obj, arr, k) {
   obj.rotation.x = damp(obj.rotation.x, arr[0], k);
@@ -126,18 +139,50 @@ export class CharacterController {
     this.vrmRoot = null;
     this.vrmBones = {};
     this.vrmRestHipsPos = new THREE.Vector3(0, 0.945, 0);
+    this.vrmBaseGroundY = 0;
+    this.vrmGroundLiftY = 0;
     this.vrmScale = 1.0;
     this.vrmIsVrm0 = false;
     this.vrmAxisSign = 1;
     this.vrmExprWeights = {};
+    this.vrmBlushExprNames = [];
+    this.vrmBlushMorphs = [];
     this.vrmLookTarget = new THREE.Object3D();
+    this.vrmRestFootWorldL = new THREE.Vector3(-0.088, 0.06, 0);
+    this.vrmRestFootWorldR = new THREE.Vector3(0.088, 0.06, 0);
+    this.vrmLegLenL = { thigh: 0.40, shin: 0.39 };
+    this.vrmLegLenR = { thigh: 0.40, shin: 0.39 };
+    this.footLockWeight = 0;
+    this.missingVrmUrls = new Set();
+    this.currentVrmUrl = '';
+
+    // 쓰담쓰담(Petting) 지속 · 점진적 홍조 · 탄성 반동 · 포즈 전환 타이머
+    this.petDuration = 0;
+    this.petBlushLevel = 0;
+    this.petSpringVelX = 0;
+    this.petSpringVelY = 0;
+    this.poseTransitionActive = false;
+    this.poseTransitionElapsed = 0;
+    this.poseTransitionDuration = 1.35;
+    this.poseTransitionDirection = 'none';
+    this.poseSnapStart = null;
+
     this._qDriver = new THREE.Quaternion();
     this._qArmDownLeft = new THREE.Quaternion();
     this._qArmDownRight = new THREE.Quaternion();
+    this._qTmp1 = new THREE.Quaternion();
+    this._qTmp2 = new THREE.Quaternion();
+    this._qTmp3 = new THREE.Quaternion();
+    this._qTmp4 = new THREE.Quaternion();
+    this._mTmp1 = new THREE.Matrix4();
     this._eTmp = new THREE.Euler(0, 0, 0, 'XYZ');
     this._vTmp1 = new THREE.Vector3();
     this._vTmp2 = new THREE.Vector3();
     this._vTmp3 = new THREE.Vector3();
+    this._vTmp4 = new THREE.Vector3();
+    this._vTmp5 = new THREE.Vector3();
+    this._vTmp6 = new THREE.Vector3();
+    this._vTmp7 = new THREE.Vector3();
 
     this.isGlbActive = false;
     this.glbRoot = null;
@@ -786,8 +831,41 @@ export class CharacterController {
     this.outfitMap.bikini.push(bTop, bBot);
   }
 
+  _getDefaultVrmCandidates(charSpec = this.activeCharSpec) {
+    return [...new Set(
+      [charSpec?.vrmUrl, charSpec?.assets?.vrmUrl, './assets/models/SEHEE.vrm'].filter(Boolean)
+    )];
+  }
+
+  async _loadFirstValidVrm(candidates, token) {
+    for (const url of candidates) {
+      if (!url || this.missingVrmUrls.has(url)) continue;
+      try {
+        const probe = await fetch(url, { method: 'HEAD' }).catch(() => null);
+        if (token !== this._loadToken) return { aborted: true };
+        if (probe && !probe.ok) {
+          if (probe.status === 404) this.missingVrmUrls.add(url);
+          continue;
+        }
+        const gltf = await this.gltfLoader.loadAsync(url);
+        if (token !== this._loadToken) {
+          if (gltf?.userData?.vrm?.scene) {
+            try { VRMUtils.deepDispose(gltf.userData.vrm.scene); } catch {}
+          }
+          return { aborted: true };
+        }
+        const vrm = gltf?.userData?.vrm;
+        if (vrm) return { vrm, url };
+        this.missingVrmUrls.add(url);
+      } catch {
+        this.missingVrmUrls.add(url);
+      }
+    }
+    return { vrm: null, url: '' };
+  }
+
   /**
-   * 캐릭터 외형 컬러 + 표준 .vrm 아바타 우선 로드 (실패 시 .glb -> 벡터 마네킹 폴백)
+   * 캐릭터 외형 컬러 + 표준 .vrm 아바타 우선 로드 (의상별 VRM 포함, 실패 시 .glb -> 벡터 마네킹 폴백)
    */
   async applyCharacterSpec(charSpec) {
     const token = ++this._loadToken;
@@ -805,28 +883,18 @@ export class CharacterController {
     this._clearGlbModel(false);
     this.vectorRoot.visible = false;
 
-    // 1순위: VRM 아바타 로드 시도 (표준 소문자 경로 + 대소문자 구분 호스트 호환 폴백)
-    const vrmCandidates = [...new Set(
-      [charSpec?.vrmUrl, charSpec?.assets?.vrmUrl, './assets/models/SEHEE.vrm'].filter(Boolean)
-    )];
-    for (const vrmUrl of vrmCandidates) {
-      try {
-        const probe = await fetch(vrmUrl, { method: 'HEAD' }).catch(() => null);
-        if (token !== this._loadToken) return { loadedVrm: false, loadedGlb: false };
-        if (probe && !probe.ok && probe.status === 404) continue;
-        const gltf = await this.gltfLoader.loadAsync(vrmUrl);
-        if (token !== this._loadToken) {
-          if (gltf?.userData?.vrm?.scene) VRMUtils.deepDispose(gltf.userData.vrm.scene);
-          return { loadedVrm: false, loadedGlb: false };
-        }
-        const vrm = gltf?.userData?.vrm;
-        if (vrm) {
-          this._attachVrmModel(vrm);
-          return { loadedVrm: true, loadedGlb: false };
-        }
-      } catch {
-        // 다음 VRM 후보 또는 GLB/마네킹 폴백으로 이동
-      }
+    // 1순위: 현재 선택 의상 VRM -> 기본 VRM 순으로 로드 시도
+    const outfitKey = this.currentOutfit;
+    const outfitCandidates = (outfitKey && outfitKey !== 'mannequin' && outfitKey !== 'default')
+      ? [`./assets/models/sehee_${outfitKey}.vrm`]
+      : [];
+    const vrmCandidates = [...new Set([...outfitCandidates, ...this._getDefaultVrmCandidates(charSpec)])];
+
+    const vrmRes = await this._loadFirstValidVrm(vrmCandidates, token);
+    if (vrmRes.aborted) return { loadedVrm: false, loadedGlb: false };
+    if (vrmRes.vrm) {
+      this._attachVrmModel(vrmRes.vrm, vrmRes.url);
+      return { loadedVrm: true, loadedGlb: false };
     }
 
     // 2순위: 추후 assets/characters/{charId}/model.glb 파일이 투입되면 자동 로드·교체
@@ -848,7 +916,7 @@ export class CharacterController {
       const gltf = await this.gltfLoader.loadAsync(modelUrl);
       if (token !== this._loadToken) return { loadedVrm: false, loadedGlb: false };
       if (gltf?.userData?.vrm) {
-        this._attachVrmModel(gltf.userData.vrm);
+        this._attachVrmModel(gltf.userData.vrm, modelUrl);
         return { loadedVrm: true, loadedGlb: false };
       }
       this._attachGlbModel(gltf, charSpec);
@@ -880,26 +948,49 @@ export class CharacterController {
     this.vrmRoot = null;
     this.vrmBones = {};
     this.vrmExprWeights = {};
+    this.vrmBlushExprNames = [];
+    this.vrmBlushMorphs = [];
+    this.currentVrmUrl = '';
+    this.vrmGroundLiftY = 0;
     this.isVrmActive = false;
     if (showFallback) {
       this.vectorRoot.visible = true;
     }
   }
 
-  _attachVrmModel(vrm) {
+  _attachVrmModel(vrm, sourceUrl = '') {
     // VRM 0.x(-Z 정면)와 VRM 1.0(+Z 정면) 모두 정면 +Z를 보도록 정규화
     VRMUtils.rotateVRM0(vrm);
 
     const isVrm0 = vrm.meta?.metaVersion === '0';
     const axisSign = isVrm0 ? -1 : 1;
 
+    const blushMorphs = [];
     vrm.scene.traverse(obj => {
       if (obj.isMesh || obj.isSkinnedMesh) {
         obj.frustumCulled = false;
         obj.castShadow = true;
         obj.receiveShadow = false;
+        if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+          for (const [mKey, idx] of Object.entries(obj.morphTargetDictionary)) {
+            if (/blush|cheek|shy|tere|赤|照|fcl_all_joy/i.test(mKey) && !/blink|brow|lash/i.test(mKey)) {
+              blushMorphs.push({ influences: obj.morphTargetInfluences, index: idx });
+            }
+          }
+        }
       }
     });
+
+    const blushExprNames = [];
+    if (vrm.expressionManager) {
+      const exprMap = vrm.expressionManager.expressionMap || {};
+      const customNames = Object.keys(exprMap);
+      for (const eName of customNames) {
+        if (/blush|cheek|shy|tere|fcl_all_joy/i.test(eName) && !/blink|brow/i.test(eName)) {
+          blushExprNames.push(eName);
+        }
+      }
+    }
 
     vrm.scene.scale.setScalar(1);
     vrm.scene.position.set(0, 0, 0);
@@ -907,13 +998,13 @@ export class CharacterController {
     vrm.update(0);
     vrm.scene.updateMatrixWorld(true);
 
-    // 휴머노이드 정규화 본 캐싱
+    // 휴머노이드 정규화 본 캐싱 (발가락 포함)
     const boneNames = [
       'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
       'leftUpperArm', 'leftLowerArm', 'leftHand',
       'rightUpperArm', 'rightLowerArm', 'rightHand',
-      'leftUpperLeg', 'leftLowerLeg', 'leftFoot',
-      'rightUpperLeg', 'rightLowerLeg', 'rightFoot'
+      'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'leftToes',
+      'rightUpperLeg', 'rightLowerLeg', 'rightFoot', 'rightToes'
     ];
     const bones = {};
     if (vrm.humanoid) {
@@ -948,6 +1039,28 @@ export class CharacterController {
     }
     vrm.scene.updateMatrixWorld(true);
 
+    // 서기 기본 시점의 다리 길이 & 양발 월드 기준 좌표 캐싱 (Foot Lock 2-Bone IK용)
+    if (bones.leftUpperLeg && bones.leftLowerLeg && bones.leftFoot) {
+      bones.leftUpperLeg.getWorldPosition(this._vTmp1);
+      bones.leftLowerLeg.getWorldPosition(this._vTmp2);
+      bones.leftFoot.getWorldPosition(this._vTmp3);
+      this.vrmLegLenL = {
+        thigh: Math.max(0.18, this._vTmp1.distanceTo(this._vTmp2)),
+        shin: Math.max(0.18, this._vTmp2.distanceTo(this._vTmp3))
+      };
+      this.vrmRestFootWorldL.copy(this._vTmp3);
+    }
+    if (bones.rightUpperLeg && bones.rightLowerLeg && bones.rightFoot) {
+      bones.rightUpperLeg.getWorldPosition(this._vTmp1);
+      bones.rightLowerLeg.getWorldPosition(this._vTmp2);
+      bones.rightFoot.getWorldPosition(this._vTmp3);
+      this.vrmLegLenR = {
+        thigh: Math.max(0.18, this._vTmp1.distanceTo(this._vTmp2)),
+        shin: Math.max(0.18, this._vTmp2.distanceTo(this._vTmp3))
+      };
+      this.vrmRestFootWorldR.copy(this._vTmp3);
+    }
+
     // T-포즈 -> 자연스러운 팔 내림 기본 쿼터니언 (isVrm0 축 부호 반영)
     // driver 좌(-X)=L -> VRM right*, driver 우(+X)=R -> VRM left*
     this._qArmDownLeft.setFromEuler(new THREE.Euler(0, 0, (-Math.PI / 2) * axisSign, 'XYZ'));
@@ -959,7 +1072,12 @@ export class CharacterController {
     this.vrmScale = normScale;
     this.vrmIsVrm0 = isVrm0;
     this.vrmAxisSign = axisSign;
+    this.vrmBaseGroundY = vrm.scene.position.y;
+    this.vrmGroundLiftY = 0;
     this.vrmExprWeights = {};
+    this.vrmBlushExprNames = blushExprNames;
+    this.vrmBlushMorphs = blushMorphs;
+    this.currentVrmUrl = sourceUrl || '';
 
     if (bones.hips) {
       this.vrmRestHipsPos.copy(bones.hips.position);
@@ -1059,15 +1177,87 @@ export class CharacterController {
   }
 
   setOutfit(name) {
-    if (!this.outfitMap[name]) name = 'mannequin';
-    this.currentOutfit = name;
-    if (this.isVrmActive) return;
+    const normalized = VALID_OUTFIT_IDS.has(name) ? name : 'mannequin';
+    this.currentOutfit = normalized;
+
+    if (this.isVrmActive) {
+      this._switchVrmOutfit(normalized);
+      return;
+    }
+
+    if (!this.outfitMap[normalized]) return;
     Object.entries(this.outfitMap).forEach(([k, list]) => {
       list.forEach(m => {
-        m.visible = (k === name);
+        m.visible = (k === normalized);
       });
     });
     this.setOutfitTint(this.currentTint);
+  }
+
+  /**
+   * 의상별 VRM 자동 교체 (404 캐싱 + 기존 상태 승계 + 이전 VRM 안전 해제)
+   */
+  async _switchVrmOutfit(outfitId) {
+    const isDefaultKey = !outfitId || outfitId === 'mannequin' || outfitId === 'default';
+    const defaultCandidates = this._getDefaultVrmCandidates(this.activeCharSpec);
+
+    if (isDefaultKey) {
+      if (defaultCandidates.includes(this.currentVrmUrl)) return;
+      const token = ++this._loadToken;
+      const res = await this._loadFirstValidVrm(defaultCandidates, token);
+      if (res.aborted || !res.vrm) return;
+      this._swapAttachVrmPreservingState(res.vrm, res.url);
+      return;
+    }
+
+    const targetUrl = `./assets/models/sehee_${outfitId}.vrm`;
+    if (this.currentVrmUrl === targetUrl) return;
+
+    if (this.missingVrmUrls.has(targetUrl)) {
+      // 이미 미존재(404) 확인된 의상 VRM -> 기본 VRM이 아니면 기본 VRM으로 복원, 기본이면 그대로 유지
+      if (!defaultCandidates.includes(this.currentVrmUrl)) {
+        const token = ++this._loadToken;
+        const res = await this._loadFirstValidVrm(defaultCandidates, token);
+        if (!res.aborted && res.vrm) {
+          this._swapAttachVrmPreservingState(res.vrm, res.url);
+        }
+      }
+      return;
+    }
+
+    const token = ++this._loadToken;
+    const res = await this._loadFirstValidVrm([targetUrl], token);
+    if (res.aborted) return;
+
+    if (res.vrm) {
+      this._swapAttachVrmPreservingState(res.vrm, res.url);
+      return;
+    }
+
+    // 파일이 없으면 콘솔 에러 없이 기본 VRM 유지(또는 다른 의상 VRM 상태였으면 기본으로 복귀)
+    if (!defaultCandidates.includes(this.currentVrmUrl)) {
+      const fb = await this._loadFirstValidVrm(defaultCandidates, token);
+      if (!fb.aborted && fb.vrm) {
+        this._swapAttachVrmPreservingState(fb.vrm, fb.url);
+      }
+    }
+  }
+
+  _swapAttachVrmPreservingState(newVrm, newUrl) {
+    const savedPose = this.currentPose;
+    const savedExpr = this.currentExpr;
+    const savedTalking = this.isTalking;
+    const savedPet = this.petState ? { ...this.petState } : null;
+    const savedExprWeights = { ...this.vrmExprWeights };
+
+    this._clearVrmModel(false);
+    this._attachVrmModel(newVrm, newUrl);
+
+    this.currentPose = savedPose;
+    this.currentExpr = savedExpr;
+    this.isTalking = savedTalking;
+    this.petState = savedPet;
+    this.vrmExprWeights = savedExprWeights;
   }
 
   /**
@@ -1097,12 +1287,55 @@ export class CharacterController {
     this.outfitMats.bikini.color.copy(baseColor);
   }
 
+  _snapshotDriverRig() {
+    const rig = this.rig;
+    const rotArr = g => (g ? [g.rotation.x, g.rotation.y, g.rotation.z] : [0, 0, 0]);
+    return {
+      hPos: [rig.hips.position.x, rig.hips.position.y, rig.hips.position.z],
+      hRot: rotArr(rig.hips),
+      abRot: rotArr(rig.abdomen),
+      chRot: rotArr(rig.chest),
+      nkRot: rotArr(rig.neck),
+      hdRot: rotArr(rig.head),
+      shL: rotArr(rig.shoulderL), elL: rotArr(rig.elbowL), wrL: rotArr(rig.wristL),
+      shR: rotArr(rig.shoulderR), elR: rotArr(rig.elbowR), wrR: rotArr(rig.wristR),
+      hpL: rotArr(rig.hipL), knL: rotArr(rig.kneeL), anL: rotArr(rig.ankleL),
+      hpR: rotArr(rig.hipR), knR: rotArr(rig.kneeR), anR: rotArr(rig.ankleR)
+    };
+  }
+
+  _startPoseTransitionIfNeeded(wasLow, nowLow, poseChanged) {
+    if (!wasLow && !nowLow) return;
+    if (wasLow === nowLow && !poseChanged) return;
+    this.poseSnapStart = this._snapshotDriverRig();
+    this.poseTransitionActive = true;
+    this.poseTransitionElapsed = 0;
+    this.poseTransitionDuration = 1.35;
+    if (wasLow && !nowLow) {
+      this.poseTransitionDirection = 'stand_up';
+    } else if (!wasLow && nowLow) {
+      this.poseTransitionDirection = 'sit_down';
+    } else {
+      this.poseTransitionDirection = 'low_shift';
+    }
+  }
+
   setPose(poseId) {
+    const wasLow = this.isLowPose() || this.currentPose === 'sit_chair';
+    const prevPose = this.currentPose;
+    const prevMotion = this.activeMotion;
+
     const normalized = String(poseId || 'idle').toLowerCase();
-    this.currentPose = VALID_POSES.has(normalized) ? normalized : 'idle';
+    const nextPose = VALID_POSES.has(normalized) ? normalized : 'idle';
+    this.currentPose = nextPose;
     // 일반 포즈로 전환 시 자유 모션 해제
     this.activeMotion = null;
     this.motionElapsed = 0;
+
+    const nowLow = this.isLowPose() || nextPose === 'sit_chair';
+    const poseChanged = prevPose !== nextPose || Boolean(prevMotion);
+    this._startPoseTransitionIfNeeded(wasLow, nowLow, poseChanged);
+
     if (this.currentPose !== 'idle') {
       // 다른 포즈로 전환되면 자율 대기 행동 즉시 해제
       this.idleAction = null;
@@ -1124,15 +1357,24 @@ export class CharacterController {
       this.clearCustomMotion();
       return;
     }
+    const wasLow = this.isLowPose() || this.currentPose === 'sit_chair';
+    const prevMotion = this.activeMotion;
     this.activeMotion = motionSpec;
     this.motionElapsed = 0;
     this.idleAction = null;
     this.idleExprOverride = null;
+
+    const nowLow = this.isLowPose();
+    this._startPoseTransitionIfNeeded(wasLow, nowLow, prevMotion !== motionSpec);
   }
 
   clearCustomMotion() {
+    if (!this.activeMotion) return;
+    const wasLow = this.isLowPose();
     this.activeMotion = null;
     this.motionElapsed = 0;
+    const nowLow = this.isLowPose() || this.currentPose === 'sit_chair';
+    this._startPoseTransitionIfNeeded(wasLow, nowLow, true);
   }
 
   isLowPose() {
@@ -1149,14 +1391,17 @@ export class CharacterController {
    * 실시간 쓰담쓰담(Petting) 진행 상태 업데이트 (null 전달 시 해제)
    */
   setPettingState(info) {
-    if (!info) {
+    if (!info || info.active === false) {
       this.petState = null;
       return;
     }
     this.petState = {
+      active: true,
       part: info.part || 'head',
       dx: Number(info.dx) || 0,
       dy: Number(info.dy) || 0,
+      ndcX: clamp(Number(info.ndcX) || 0, -1, 1),
+      ndcY: clamp(Number(info.ndcY) || 0, -1, 1),
       intensity: THREE.MathUtils.clamp(Number(info.intensity) || 0.4, 0.1, 1.0)
     };
     this.idleAction = null;
@@ -1598,16 +1843,29 @@ export class CharacterController {
       hpL = [-kL * 0.52, 0, 0.03]; knL = [kL, 0, 0]; anL = [-kL * 0.48, 0, -0.03];
       hpR = [-kR * 0.52, 0, -0.03]; knR = [kR, 0, 0]; anR = [-kR * 0.48, 0, 0.03];
     } else if (this.currentPose === 'sit_chair') {
-      // 의자 없이 바닥에 단정히 무릎 꿇고 앉기 (정좌 · 양손 허벅지 위 자연 안착)
-      hPos = [0, 0.285 + breath * 0.002, -0.02];
-      hRot = [-0.04, 0.10, 0];
-      abRot = [0.05, -0.04, 0];
-      chRot = [0.04 + breath * 0.015, -0.04, 0];
-      hdRot = [0.04, Math.sin(t * 0.6) * 0.06, -0.05];
-      hpL = [-1.18, 0.03,  0.04]; knL = [2.62, 0, 0]; anL = [1.10, 0, -0.02];
-      hpR = [-1.18, -0.03, -0.04]; knR = [2.62, 0, 0]; anR = [1.10, 0,  0.02];
-      shL = [-0.46, 0, -0.10]; elL = [-0.64, 0,  0.28]; wrL = [0.08,  0.25, 0];
-      shR = [-0.46, 0,  0.10]; elR = [-0.64, 0, -0.28]; wrR = [0.08, -0.25, 0];
+      const stoolTopY = this.scene3d?.getStoolTopY?.();
+      if (stoolTopY != null) {
+        // 스툴 존재 시 스툴 상판(stoolTopY) 기준 골반 안착 + 고관절 미세 외전
+        hPos = [0, stoolTopY + 0.075 + breath * 0.002, -0.04];
+        hRot = [0, 0.08, 0];
+        chRot = [0.04 + breath * 0.015, -0.06, 0];
+        hdRot = [0.02, Math.sin(t * 0.6) * 0.05, -0.04];
+        hpL = [-1.52, 0.06,  0.09]; knL = [1.50, 0, 0]; anL = [0.04, 0, -0.03];
+        hpR = [-1.52, -0.06, -0.09]; knR = [1.50, 0, 0]; anR = [0.04, 0,  0.03];
+        shL = [-0.36, 0, -0.12]; elL = [-0.82, 0, -0.18]; wrL = [0.1, 0.3, 0];
+        shR = [-0.36, 0,  0.12]; elR = [-0.82, 0,  0.18]; wrR = [0.1, -0.3, 0];
+      } else {
+        // 의자 없이 바닥에 단정히 무릎 꿇고 앉기 (미세 외전 각도로 무릎/허벅지 겹침 방지)
+        hPos = [0, 0.285 + breath * 0.002, -0.02];
+        hRot = [-0.04, 0.10, 0];
+        abRot = [0.05, -0.04, 0];
+        chRot = [0.04 + breath * 0.015, -0.04, 0];
+        hdRot = [0.04, Math.sin(t * 0.6) * 0.06, -0.05];
+        hpL = [-1.18, 0.04,  0.065]; knL = [2.62, 0, 0]; anL = [1.10, 0, -0.02];
+        hpR = [-1.18, -0.04, -0.065]; knR = [2.62, 0, 0]; anR = [1.10, 0,  0.02];
+        shL = [-0.46, 0, -0.10]; elL = [-0.64, 0,  0.28]; wrL = [0.08,  0.25, 0];
+        shR = [-0.46, 0,  0.10]; elR = [-0.64, 0, -0.28]; wrR = [0.08, -0.25, 0];
+      }
     } else if (this.currentPose === 'sit_floor') {
       hPos = [0, 0.112, -0.04];
       hRot = [-0.15, 0.06, 0];
@@ -1805,24 +2063,39 @@ export class CharacterController {
       }
     }
 
-    // 실시간 쓰담쓰담(Petting) 진행 중 반응 (손짓 방향 따라 고개/몸 미세 기울임 · 체중 이동)
+    // 실시간 쓰담쓰담(Petting) 진행 중 반응 (손길 방향 따라 고개/목 탄성 기울임 + 점진적 홍조)
     let petBlushBoost = 0;
     let petEyeCloseBoost = 0;
     let petSmileBoost = 0;
-    if (this.petState) {
+    if (this.petState && this.petState.active) {
+      this.petDuration = Math.min(4.0, this.petDuration + dt);
+      this.petBlushLevel = clamp(this.petDuration / 2.5, 0, 1);
+
       const kp = 1 - Math.exp(-12.0 * dt);
-      this.petSmoothDx = damp(this.petSmoothDx, THREE.MathUtils.clamp(this.petState.dx * 0.018, -0.35, 0.35), kp);
-      this.petSmoothDy = damp(this.petSmoothDy, THREE.MathUtils.clamp(this.petState.dy * 0.018, -0.35, 0.35), kp);
       const inten = this.petState.intensity;
-      const wave = Math.sin(t * 7.5) * 0.05 * inten;
-      petBlushBoost = 0.42 * inten;
+      const dxScaled = clamp(this.petState.dx * 0.12, -0.40, 0.40);
+      const dyScaled = clamp(this.petState.dy * 0.12, -0.32, 0.32);
+
+      // 탄성 반동 스프링 업데이트 (SpringBone 머리카락 흔들림 유도)
+      const springForceX = (dxScaled - this.petSmoothDx) * 26.0 - this.petSpringVelX * 7.5;
+      const springForceY = (dyScaled - this.petSmoothDy) * 26.0 - this.petSpringVelY * 7.5;
+      this.petSpringVelX += springForceX * dt;
+      this.petSpringVelY += springForceY * dt;
+      this.petSmoothDx = damp(this.petSmoothDx, dxScaled + this.petSpringVelX * 0.06, kp);
+      this.petSmoothDy = damp(this.petSmoothDy, dyScaled + this.petSpringVelY * 0.06, kp);
+
+      const wave = Math.sin(t * 7.0) * 0.055 * inten;
+      petBlushBoost = 0.72 * this.petBlushLevel;
       petEyeCloseBoost = 0.56 * inten;
       petSmileBoost = 0.35 * inten;
 
       if (this.petState.part === 'head' || this.petState.part === 'face') {
-        hdRot[2] += (this.petSmoothDx * 0.72 + wave);
-        hdRot[0] += 0.08 * inten + this.petSmoothDy * 0.32;
-        chRot[2] += this.petSmoothDx * 0.22;
+        nkRot[2] += (this.petSmoothDx * 0.32 + wave * 0.45);
+        nkRot[0] += 0.04 * inten + this.petSmoothDy * 0.16;
+        hdRot[2] += (this.petSmoothDx * 0.68 + wave);
+        hdRot[0] += 0.09 * inten + this.petSmoothDy * 0.34;
+        hdRot[1] += this.petSmoothDx * 0.24;
+        chRot[2] += this.petSmoothDx * 0.16;
       } else if (this.petState.part === 'legs') {
         hPos[0] += this.petSmoothDx * 0.055 + wave * 0.35;
         hRot[2] += this.petSmoothDx * 0.16;
@@ -1838,25 +2111,90 @@ export class CharacterController {
         hdRot[2] -= this.petSmoothDx * 0.20;
       }
     } else {
+      this.petDuration = Math.max(0, this.petDuration - dt * 1.1);
+      this.petBlushLevel = Math.max(0, this.petBlushLevel - dt / 2.2);
+      this.petSpringVelX = damp(this.petSpringVelX, 0, k);
+      this.petSpringVelY = damp(this.petSpringVelY, 0, k);
       this.petSmoothDx = damp(this.petSmoothDx, 0, k);
       this.petSmoothDy = damp(this.petSmoothDy, 0, k);
+      petBlushBoost = 0.55 * this.petBlushLevel;
     }
 
-    // 관절 보간 적용 (움찔 반사 중에는 보간 속도를 2배 빠르게 해 즉각적인 반응감 구현)
-    const kPose = this.flinchTimer > 0 ? (1 - Math.exp(-16.0 * dt)) : k;
-    rig.hips.position.x = damp(rig.hips.position.x, hPos[0], kPose);
-    rig.hips.position.y = damp(rig.hips.position.y, hPos[1], kPose);
-    rig.hips.position.z = damp(rig.hips.position.z, hPos[2], kPose);
-    lerpRot(rig.hips, hRot, kPose);
-    lerpRot(rig.abdomen, abRot, kPose);
-    lerpRot(rig.chest, chRot, kPose);
-    lerpRot(rig.neck, nkRot, kPose);
-    lerpRot(rig.head, hdRot, kPose);
+    // 11-A. 저자세(앉기/눕기) <-> 서기/모션 전환 시 Cubic Ease-In-Out + 단계적 기립 시퀀스
+    if (this.poseTransitionActive && this.poseSnapStart && this.flinchTimer <= 0) {
+      this.poseTransitionElapsed += dt;
+      const u = clamp(this.poseTransitionElapsed / this.poseTransitionDuration, 0, 1);
+      const isStandUp = this.poseTransitionDirection === 'stand_up';
+      const tUpper = isStandUp
+        ? easeInOutCubic(clamp(u / 0.75, 0, 1))
+        : easeInOutCubic(u);
+      const tLower = isStandUp
+        ? easeInOutCubic(clamp((u - 0.15) / 0.85, 0, 1))
+        : easeInOutCubic(u);
 
-    lerpRot(rig.shoulderL, shL, kPose); lerpRot(rig.elbowL, elL, kPose); lerpRot(rig.wristL, wrL, kPose);
-    lerpRot(rig.shoulderR, shR, kPose); lerpRot(rig.elbowR, elR, kPose); lerpRot(rig.wristR, wrR, kPose);
-    lerpRot(rig.hipL, hpL, kPose); lerpRot(rig.kneeL, knL, kPose); lerpRot(rig.ankleL, anL, kPose);
-    lerpRot(rig.hipR, hpR, kPose); lerpRot(rig.kneeR, knR, kPose); lerpRot(rig.ankleR, anR, kPose);
+      const s0 = this.poseSnapStart;
+      hPos = lerpArr3(s0.hPos, hPos, tLower);
+      hRot = lerpArr3(s0.hRot, hRot, tLower);
+      hpL = lerpArr3(s0.hpL, hpL, tLower);
+      knL = lerpArr3(s0.knL, knL, tLower);
+      anL = lerpArr3(s0.anL, anL, tLower);
+      hpR = lerpArr3(s0.hpR, hpR, tLower);
+      knR = lerpArr3(s0.knR, knR, tLower);
+      anR = lerpArr3(s0.anR, anR, tLower);
+
+      abRot = lerpArr3(s0.abRot, abRot, tUpper);
+      chRot = lerpArr3(s0.chRot, chRot, tUpper);
+      nkRot = lerpArr3(s0.nkRot, nkRot, tUpper);
+      hdRot = lerpArr3(s0.hdRot, hdRot, tUpper);
+      shL = lerpArr3(s0.shL, shL, tUpper);
+      elL = lerpArr3(s0.elL, elL, tUpper);
+      wrL = lerpArr3(s0.wrL, wrL, tUpper);
+      shR = lerpArr3(s0.shR, shR, tUpper);
+      elR = lerpArr3(s0.elR, elR, tUpper);
+      wrR = lerpArr3(s0.wrR, wrR, tUpper);
+
+      rig.hips.position.set(hPos[0], hPos[1], hPos[2]);
+      lerpRot(rig.hips, hRot, 1);
+      lerpRot(rig.abdomen, abRot, 1);
+      lerpRot(rig.chest, chRot, 1);
+      lerpRot(rig.neck, nkRot, 1);
+      lerpRot(rig.head, hdRot, 1);
+      lerpRot(rig.shoulderL, shL, 1); lerpRot(rig.elbowL, elL, 1); lerpRot(rig.wristL, wrL, 1);
+      lerpRot(rig.shoulderR, shR, 1); lerpRot(rig.elbowR, elR, 1); lerpRot(rig.wristR, wrR, 1);
+      lerpRot(rig.hipL, hpL, 1); lerpRot(rig.kneeL, knL, 1); lerpRot(rig.ankleL, anL, 1);
+      lerpRot(rig.hipR, hpR, 1); lerpRot(rig.kneeR, knR, 1); lerpRot(rig.ankleR, anR, 1);
+
+      if (u >= 1) {
+        this.poseTransitionActive = false;
+        this.poseSnapStart = null;
+      }
+    } else {
+      // 일반 관절 보간 적용 (움찔 반사 중에는 보간 속도를 빠르게 해 즉각적인 반응감 구현)
+      const kPose = this.flinchTimer > 0 ? (1 - Math.exp(-16.0 * dt)) : k;
+      rig.hips.position.x = damp(rig.hips.position.x, hPos[0], kPose);
+      rig.hips.position.y = damp(rig.hips.position.y, hPos[1], kPose);
+      rig.hips.position.z = damp(rig.hips.position.z, hPos[2], kPose);
+      lerpRot(rig.hips, hRot, kPose);
+      lerpRot(rig.abdomen, abRot, kPose);
+      lerpRot(rig.chest, chRot, kPose);
+      lerpRot(rig.neck, nkRot, kPose);
+      lerpRot(rig.head, hdRot, kPose);
+
+      lerpRot(rig.shoulderL, shL, kPose); lerpRot(rig.elbowL, elL, kPose); lerpRot(rig.wristL, wrL, kPose);
+      lerpRot(rig.shoulderR, shR, kPose); lerpRot(rig.elbowR, elR, kPose); lerpRot(rig.wristR, wrR, kPose);
+      lerpRot(rig.hipL, hpL, kPose); lerpRot(rig.kneeL, knL, kPose); lerpRot(rig.ankleL, anL, kPose);
+      lerpRot(rig.hipR, hpR, kPose); lerpRot(rig.kneeR, knR, kPose); lerpRot(rig.ankleR, anR, kPose);
+    }
+
+    // Foot Lock 블렌드 가중치 계산 (idle 및 자율 대기 행동 중에만 1로 활성화)
+    const wantFootLock = Boolean(
+      !this.activeMotion &&
+      this.currentPose === 'idle' &&
+      !this.poseTransitionActive &&
+      this.flinchType !== 'legs'
+    );
+    const kLock = wantFootLock ? (1 - Math.exp(-6.5 * dt)) : (1 - Math.exp(-14.0 * dt));
+    this.footLockWeight = damp(this.footLockWeight, wantFootLock ? 1 : 0, kLock);
 
     // 12. 표정 + 자동 눈 깜빡임 + 실시간 립싱크 업데이트
     // 대기 중 기본(neutral) 표정일 때는 자율 행동의 미세 표정(미소/윙크 등)을 자연스럽게 연동
@@ -2075,7 +2413,13 @@ export class CharacterController {
     copyDriverRot(b.leftFoot, rig.ankleR, 1.0);
     copyDriverRot(b.rightFoot, rig.ankleL, 1.0);
 
-    // 7) VRM 표정 프리셋 + 눈 깜빡임 + 다중 모음 립싱크
+    // 6-A) 대기 모드 발바닥 지면 고정 (Foot Lock: 2-Bone IK + 골반 기울기 상쇄)
+    if (this.footLockWeight > 0.005) {
+      vrm.scene.updateMatrixWorld(true);
+      this._applyVrmFootLock();
+    }
+
+    // 7) VRM 표정 프리셋 + 쓰담쓰담 눈웃음·실눈·미세 진동·점진적 홍조 + 눈 깜빡임 + 다중 모음 립싱크
     const em = vrm.expressionManager;
     if (em) {
       const exprPresets = {
@@ -2087,7 +2431,6 @@ export class CharacterController {
         wink: { blinkLeft: 1.0, happy: 0.40 },
         angry: { angry: 0.85 },
         sleepy: { relaxed: 0.70, blink: 0.55 },
-        // 확장 감정표현(12종+)도 자연스럽게 VRM 블렌드셰이프로 매핑
         bliss: { happy: 0.65, relaxed: 0.55 },
         flustered: { surprised: 0.35, happy: 0.25, relaxed: 0.35 },
         ticklish: { happy: 0.80, blinkRight: 0.45 },
@@ -2116,14 +2459,44 @@ export class CharacterController {
         delete targetMap.blinkRight;
       }
 
-      // 쓰담쓰담 진행 시 지그시 눈 감김 보강
-      if (petEyeCloseBoost > 0.05) {
-        targetMap.blink = Math.max(targetMap.blink || 0, petEyeCloseBoost * 0.65);
+      const isHeadPetting = Boolean(this.petState && this.petState.active && (this.petState.part === 'head' || this.petState.part === 'face'));
+      if (isHeadPetting) {
+        // 쓰담쓰담 눈웃음·실눈 + 저주파 sin 미세 파형(±0.06) + 점진적 홍조
+        const inten = this.petState.intensity;
+        const oscHappy = Math.sin(t * 3.2) * 0.06;
+        const oscRelax = Math.cos(t * 2.5) * 0.05;
+        targetMap.blink = clamp(0.38 + inten * 0.08 + Math.sin(t * 1.9) * 0.02, 0.32, 0.48);
+        targetMap.happy = clamp(0.50 + inten * 0.12 + oscHappy, 0.45, 0.65);
+        targetMap.relaxed = clamp(0.46 + inten * 0.10 + oscRelax, 0.40, 0.60);
+      } else {
+        if (petEyeCloseBoost > 0.05) {
+          targetMap.blink = Math.max(targetMap.blink || 0, petEyeCloseBoost * 0.65);
+        }
+        // 자동 눈 깜빡임 (wink/sleepy/petting 시 간섭 방지)
+        if (effectiveExpr !== 'wink' && effectiveExpr !== 'sleepy' && effectiveExpr !== 'happy' && effectiveExpr !== 'bliss') {
+          targetMap.blink = Math.max(targetMap.blink || 0, blinkAmt);
+        }
       }
 
-      // 자동 눈 깜빡임 (wink/sleepy 시 간섭 방지)
-      if (effectiveExpr !== 'wink' && effectiveExpr !== 'sleepy' && effectiveExpr !== 'happy' && effectiveExpr !== 'bliss') {
-        targetMap.blink = Math.max(targetMap.blink || 0, blinkAmt);
+      // 점진적 홍조 반영 (발견된 홍조 블렌드셰이프 또는 모프, 없을 시 relaxed/happy 온기 보정)
+      if (this.petBlushLevel > 0.005) {
+        const blushWeight = clamp(this.petBlushLevel * 0.85, 0, 0.95);
+        if (this.vrmBlushExprNames.length > 0) {
+          this.vrmBlushExprNames.forEach(bName => {
+            targetMap[bName] = Math.max(targetMap[bName] || 0, blushWeight);
+          });
+        } else if (this.vrmBlushMorphs.length > 0) {
+          this.vrmBlushMorphs.forEach(m => {
+            m.influences[m.index] = damp(m.influences[m.index] || 0, blushWeight, kExpr);
+          });
+        } else if (!isHeadPetting) {
+          targetMap.relaxed = Math.max(targetMap.relaxed || 0, blushWeight * 0.45);
+          targetMap.happy = Math.max(targetMap.happy || 0, blushWeight * 0.25);
+        }
+      } else if (this.vrmBlushMorphs.length > 0) {
+        this.vrmBlushMorphs.forEach(m => {
+          m.influences[m.index] = damp(m.influences[m.index] || 0, 0, kExpr);
+        });
       }
 
       // TTS 발화 시 다중 모음 블렌드셰이프 (aa, ih, ou, ee, oh) 부드러운 파형 구동
@@ -2150,7 +2523,8 @@ export class CharacterController {
       const managedKeys = [
         'happy', 'relaxed', 'surprised', 'angry', 'sad',
         'blink', 'blinkLeft', 'blinkRight',
-        'aa', 'ih', 'ou', 'ee', 'oh'
+        'aa', 'ih', 'ou', 'ee', 'oh',
+        ...this.vrmBlushExprNames
       ];
       for (const key of managedKeys) {
         const goal = THREE.MathUtils.clamp(targetMap[key] || 0, 0, 1);
@@ -2168,17 +2542,157 @@ export class CharacterController {
       }
     }
 
-    // 8) 시선 추적 (카메라 방향 + 미세 시선 이동)
+    // 8) 시선 추적 (쓰담쓰담 시 포인터 ndcX/ndcY 추적 + 평상시 카메라 방향 미세 시선 이동)
     if (vrm.lookAt && this.scene3d?.camera) {
       const camPos = this.scene3d.camera.position;
-      this.vrmLookTarget.position.set(
-        camPos.x + microLookX * 260,
-        camPos.y + microLookY * 260,
-        camPos.z
-      );
+      if (this.petState && this.petState.active) {
+        this._vTmp1.set(1, 0, 0).applyQuaternion(this.scene3d.camera.quaternion);
+        this._vTmp2.set(0, 1, 0).applyQuaternion(this.scene3d.camera.quaternion);
+        const ptrX = clamp(this.petState.ndcX || 0, -1, 1) * 1.45;
+        const ptrY = clamp(this.petState.ndcY || 0, -1, 1) * 1.10;
+        this._vTmp3.copy(camPos).addScaledVector(this._vTmp1, ptrX).addScaledVector(this._vTmp2, ptrY);
+        this.vrmLookTarget.position.lerp(this._vTmp3, 1 - Math.exp(-12.0 * dt));
+      } else {
+        this._vTmp3.set(
+          camPos.x + microLookX * 260,
+          camPos.y + microLookY * 260,
+          camPos.z
+        );
+        this.vrmLookTarget.position.lerp(this._vTmp3, 1 - Math.exp(-8.0 * dt));
+      }
     }
 
     // 9) VRM 휴머노이드 · 표정 · SpringBone(머리카락/의상 물리) 최종 갱신
     vrm.update(dt);
+
+    // 10) 저자세 다리·발 바닥 파묻힘 방지 (minWorldY >= 0.025m 클램프, 비진동 기준점 계산)
+    vrm.scene.updateMatrixWorld(true);
+    const inLowPose = this.isLowPose() || this.currentPose === 'sit_chair';
+    let targetLiftY = 0;
+    if (inLowPose) {
+      const groundCheckBones = [
+        'hips', 'spine',
+        'leftUpperLeg', 'rightUpperLeg',
+        'leftLowerLeg', 'rightLowerLeg',
+        'leftFoot', 'rightFoot',
+        'leftToes', 'rightToes'
+      ];
+      let minWorldY = Infinity;
+      for (const boneKey of groundCheckBones) {
+        const boneNode = b[boneKey] || vrm.humanoid?.getRawBoneNode(boneKey);
+        if (!boneNode) continue;
+        boneNode.getWorldPosition(this._vTmp1);
+        if (Number.isFinite(this._vTmp1.y) && this._vTmp1.y < minWorldY) {
+          minWorldY = this._vTmp1.y;
+        }
+      }
+      if (Number.isFinite(minWorldY) && minWorldY < Infinity) {
+        const unliftedMinY = minWorldY - this.vrmGroundLiftY;
+        targetLiftY = Math.max(0, 0.025 - unliftedMinY);
+      }
+    }
+    const kLift = targetLiftY > this.vrmGroundLiftY
+      ? (1 - Math.exp(-16.0 * dt))
+      : (1 - Math.exp(-8.0 * dt));
+    this.vrmGroundLiftY = damp(this.vrmGroundLiftY, targetLiftY, kLift);
+    if (Math.abs(this.vrmGroundLiftY) < 0.0002 && targetLiftY === 0) {
+      this.vrmGroundLiftY = 0;
+    }
+    vrm.scene.position.y = this.vrmBaseGroundY + this.vrmGroundLiftY;
+    vrm.scene.updateMatrixWorld(true);
+  }
+
+  /**
+   * 대기 모드 양발 지면 고정 (2-Bone Analytic IK + 골반 기울기 상쇄 + 과신전/NaN 방지)
+   */
+  _applyVrmFootLock() {
+    const b = this.vrmBones;
+    const w = clamp(this.footLockWeight, 0, 1);
+    if (!b.hips || w <= 0.005) return;
+
+    const s = this.vrmAxisSign;
+    const hipsYaw = this.rig?.hips?.rotation?.y || 0;
+    const qHipsWorld = this._qTmp1;
+    b.hips.getWorldQuaternion(qHipsWorld);
+    const qHipsInv = this._qTmp2.copy(qHipsWorld).invert();
+
+    // 캐릭터 정면 기준 로컬 전방 벡터 (무릎이 해부학적 앞쪽으로만 굽히도록 방향 지정)
+    const fwdWorld = this._vTmp6.set(Math.sin(hipsYaw) * s, 0, Math.cos(hipsYaw) * s).normalize();
+    const poleWorld = this._vTmp7.set(Math.sin(hipsYaw), 0, Math.cos(hipsYaw)).normalize();
+
+    const solveLeg = (upperBone, lowerBone, footBone, targetWorld, lens) => {
+      if (!upperBone || !lowerBone || !footBone) return;
+      const L1 = Math.max(0.18, lens.thigh);
+      const L2 = Math.max(0.18, lens.shin);
+
+      const qFkUpper = this._qTmp3.copy(upperBone.quaternion);
+      const qFkLower = this._qTmp4.copy(lowerBone.quaternion);
+
+      const pHip = upperBone.getWorldPosition(this._vTmp1);
+      const toTarget = this._vTmp2.copy(targetWorld).sub(pHip);
+      const rawDist = toTarget.length();
+      if (!Number.isFinite(rawDist) || rawDist < 0.05) return;
+
+      const minReach = Math.abs(L1 - L2) + 0.03;
+      const maxReach = (L1 + L2) * 0.995; // 다리 과신전 방지 (99.5% 클램프)
+      const d = clamp(rawDist, minReach, maxReach);
+      const dir = toTarget.divideScalar(rawDist);
+
+      const cosAlpha = clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+      const alpha = Math.acos(cosAlpha);
+
+      // 해부학적 정면(+Z) 무릎 극점 방향 계산 (dir에 직교)
+      const bendNorm = this._vTmp3.copy(poleWorld).addScaledVector(dir, -poleWorld.dot(dir));
+      if (bendNorm.lengthSq() < 1e-6) {
+        bendNorm.set(0, 0, 1);
+      } else {
+        bendNorm.normalize();
+      }
+
+      // 허벅지 & 정강이 목표 월드 방향
+      const thighDir = this._vTmp4.copy(dir).multiplyScalar(Math.cos(alpha)).addScaledVector(bendNorm, Math.sin(alpha)).normalize();
+      const pKnee = this._vTmp5.copy(pHip).addScaledVector(thighDir, L1);
+      const pFootClamped = new THREE.Vector3().copy(pHip).addScaledVector(dir, d);
+      const shinDir = new THREE.Vector3().copy(pFootClamped).sub(pKnee).normalize();
+
+      const buildBoneWorldQuat = (downVec, outQuat) => {
+        const upAxis = new THREE.Vector3().copy(downVec).negate().normalize();
+        const rightAxis = new THREE.Vector3().crossVectors(upAxis, fwdWorld);
+        if (rightAxis.lengthSq() < 1e-6) {
+          rightAxis.set(s, 0, 0);
+        } else {
+          rightAxis.normalize();
+        }
+        const fwdAxis = new THREE.Vector3().crossVectors(rightAxis, upAxis).normalize();
+        this._mTmp1.makeBasis(rightAxis, upAxis, fwdAxis);
+        outQuat.setFromRotationMatrix(this._mTmp1);
+        return outQuat;
+      };
+
+      const qUpperWorld = new THREE.Quaternion();
+      const qLowerWorld = new THREE.Quaternion();
+      const qFootWorld = new THREE.Quaternion();
+
+      buildBoneWorldQuat(thighDir, qUpperWorld);
+      buildBoneWorldQuat(shinDir, qLowerWorld);
+      buildBoneWorldQuat(new THREE.Vector3(0, -1, 0), qFootWorld);
+
+      const qIkUpper = qHipsInv.clone().multiply(qUpperWorld);
+      const qIkLower = qUpperWorld.clone().invert().multiply(qLowerWorld);
+      const qIkFoot = qLowerWorld.clone().invert().multiply(qFootWorld);
+
+      const isValidQuat = q =>
+        Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z) && Number.isFinite(q.w);
+
+      if (isValidQuat(qIkUpper) && isValidQuat(qIkLower) && isValidQuat(qIkFoot)) {
+        upperBone.quaternion.slerpQuaternions(qFkUpper, qIkUpper, w);
+        lowerBone.quaternion.slerpQuaternions(qFkLower, qIkLower, w);
+        const qFkFoot = footBone.quaternion.clone();
+        footBone.quaternion.slerpQuaternions(qFkFoot, qIkFoot, w);
+      }
+    };
+
+    solveLeg(b.leftUpperLeg, b.leftLowerLeg, b.leftFoot, this.vrmRestFootWorldL, this.vrmLegLenL);
+    solveLeg(b.rightUpperLeg, b.rightLowerLeg, b.rightFoot, this.vrmRestFootWorldR, this.vrmLegLenR);
   }
 }

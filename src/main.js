@@ -18,7 +18,7 @@ import {
   getLocalDateKey
 } from './config.js';
 import { getCharacterRoster, getCharacterById } from './characters.js';
-import { pickTouchDialogue, pickInteractionReaction, EVENT_DIALOGUES } from './dialogues.js';
+import { pickTouchDialogue, pickInteractionReaction, pickHeadPetDialogue, EVENT_DIALOGUES } from './dialogues.js';
 import { storage } from './storage.js';
 import { memory } from './memory.js';
 import { Scene3D } from './scene3d.js';
@@ -44,6 +44,7 @@ class SeheeApp {
     this.minReturnAt = 0;
     this.manualPoseLocked = false;
     this.lastTouchTime = 0;
+    this.lastPetRewardAt = 0;
     this.lastTouchVariantIdx = {};
     this.pointerDownPos = null;
     this.activePointers = new Map();
@@ -187,7 +188,7 @@ class SeheeApp {
         button: e.button
       });
 
-      // 멀티터치(2손가락 이상) 시작 시 진행 중이던 쓰담쓰담/터치 제스처 즉시 취소
+      // 멀티터치(2손가락 이상) 시작 시 진행 중이던 쓰담쓰담/터치 제스처 즉시 취소 및 카메라 잠금 해제
       if (this.activePointers.size >= 2) {
         this._cancelStrokeGesture();
         return;
@@ -197,6 +198,16 @@ class SeheeApp {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       const hitPart = this.character.raycastPart(e.clientX, e.clientY, dom, this.scene3d.camera);
+      const isHead = hitPart === 'head';
+      if (isHead) {
+        // 머리 쓰담쓰담 중 카메라 회전 일시 잠금
+        this.scene3d.setCameraLock?.(true);
+      }
+
+      const rect = dom.getBoundingClientRect();
+      const ndcX = rect.width ? ((e.clientX - rect.left) / rect.width) * 2 - 1 : 0;
+      const ndcY = rect.height ? -((e.clientY - rect.top) / rect.height) * 2 + 1 : 0;
+
       this.strokeGesture = {
         pointerId: e.pointerId,
         startX: e.clientX,
@@ -206,12 +217,26 @@ class SeheeApp {
         startTime: Date.now(),
         hitPart,
         currentPart: hitPart,
+        isHeadMode: isHead,
         strokeDist: 0,
         isPetting: false,
         petTriggeredInStroke: false,
+        petRewardedInStroke: false,
         lastReactionAt: 0,
         lastSparkleAt: 0
       };
+
+      if (isHead) {
+        this.character.setPettingState({
+          active: true,
+          part: 'head',
+          dx: 0,
+          dy: 0,
+          ndcX,
+          ndcY,
+          intensity: 0.12
+        });
+      }
     });
 
     dom.addEventListener('pointermove', e => {
@@ -236,6 +261,44 @@ class SeheeApp {
       g.prevY = e.clientY;
       if (step < 0.8) return;
 
+      const rect = dom.getBoundingClientRect();
+      const ndcX = rect.width ? ((e.clientX - rect.left) / rect.width) * 2 - 1 : 0;
+      const ndcY = rect.height ? -((e.clientY - rect.top) / rect.height) * 2 + 1 : 0;
+      const normDx = dx / Math.max(60, (rect.width || 400) * 0.14);
+      const normDy = dy / Math.max(60, (rect.height || 700) * 0.14);
+
+      if (g.isHeadMode) {
+        g.strokeDist += step;
+        if (g.strokeDist >= 10) {
+          g.isPetting = true;
+          const now = Date.now();
+          this.character.setPettingState({
+            active: true,
+            part: 'head',
+            dx: normDx,
+            dy: normDy,
+            ndcX,
+            ndcY,
+            intensity: Math.min(1, (g.strokeDist - 10) / 65)
+          });
+
+          if (now - g.lastSparkleAt >= 120) {
+            g.lastSparkleAt = now;
+            this._spawnPetSparkle(e.clientX, e.clientY);
+          }
+
+          // 누적 이동 75px 도달 시 1회 드래그당 1회 보상 판정 (25초 쿨다운)
+          if (g.strokeDist >= 75 && !g.petRewardedInStroke) {
+            g.petRewardedInStroke = true;
+            if (now - this.lastPetRewardAt >= 25000) {
+              this.lastPetRewardAt = now;
+              this._rewardHeadPet();
+            }
+          }
+        }
+        return;
+      }
+
       const moveHit = this.character.raycastPart(e.clientX, e.clientY, dom, this.scene3d.camera);
       if (moveHit) {
         g.currentPart = moveHit;
@@ -246,14 +309,17 @@ class SeheeApp {
         g.strokeDist += step * 0.45;
       }
 
-      // 35px 이상 캐릭터 위 문지르기 -> 쓰담쓰담 실시간 진행 상태 돌입
+      // 35px 이상 기타 부위 문지르기 -> 쓰담쓰담 실시간 진행 상태 돌입
       if (g.strokeDist >= 35 && g.currentPart) {
         g.isPetting = true;
         const now = Date.now();
         this.character.setPettingState({
+          active: true,
           part: g.currentPart,
-          dx,
-          dy,
+          dx: normDx * 12,
+          dy: normDy * 12,
+          ndcX,
+          ndcY,
           intensity: Math.min(1, (g.strokeDist - 35) / 75)
         });
 
@@ -273,6 +339,9 @@ class SeheeApp {
 
     const onPointerEnd = e => {
       this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size === 0) {
+        this.scene3d.setCameraLock?.(false);
+      }
 
       const g = this.strokeGesture;
       if (!g || g.pointerId !== e.pointerId) {
@@ -283,9 +352,21 @@ class SeheeApp {
       }
 
       this.strokeGesture = null;
+      this.scene3d.setCameraLock?.(false);
       this.character.setPettingState(null);
 
       if (e.type !== 'pointerup' || this.activePointers.size > 0) return;
+
+      if (g.isHeadMode) {
+        const elapsed = Date.now() - g.startTime;
+        if (g.strokeDist < 10 && elapsed < 350) {
+          const now = Date.now();
+          if (now - this.lastTouchTime < APP_CONSTANTS.TOUCH_COOLDOWN_MS) return;
+          this.lastTouchTime = now;
+          this.onCharacterTap('head');
+        }
+        return;
+      }
 
       if (g.isPetting) {
         // 35px~109px 쓰담쓰담 진행 후 손을 뗀 경우에도 1회 완료 리액션 발동
@@ -316,7 +397,35 @@ class SeheeApp {
 
   _cancelStrokeGesture() {
     this.strokeGesture = null;
+    this.scene3d.setCameraLock?.(false);
     this.character.setPettingState(null);
+  }
+
+  /**
+   * 머리 쓰담쓰담 25초 쿨다운 통과 시 호감도 +3 및 전용 다정·수줍은 대사/TTS 출력
+   */
+  _rewardHeadPet() {
+    const prevInfo = getAffectionLevelInfo(this.charState.affection);
+    const nextPts = storage.addAffection(3, this.activeChar.id);
+    this.charState = storage.getCharacterState(this.activeChar.id);
+    const nextInfo = getAffectionLevelInfo(nextPts);
+    this._renderAffection();
+    this.showToast(`💖 쓰담쓰담! 호감도 +3 (${nextInfo.points}pt)`);
+
+    if (nextInfo.level > prevInfo.level) {
+      this._triggerLevelUpPulse();
+      const lvlMsg = EVENT_DIALOGUES.levelUp(nextInfo.level, nextInfo.title);
+      setTimeout(() => this.showToast(`💖 호감도 레벨 업! Lv.${nextInfo.level} ${nextInfo.title}`), 1100);
+      this._renderAiStatus({ state: 'ready', label: '1순위 로컬' });
+      this.speakAndShow(lvlMsg);
+      return;
+    }
+
+    const reaction = pickHeadPetDialogue();
+    if (reaction) {
+      this._renderAiStatus({ state: 'ready', label: '1순위 로컬' });
+      this.speakAndShow(reaction.text);
+    }
   }
 
   _spawnPetSparkle(x, y) {
@@ -434,10 +543,10 @@ class SeheeApp {
     this.activeChar = getCharacterById(this.state.activeCharacterId);
     this.charState = storage.getCharacterState(this.activeChar.id);
 
-    // 3D 캐릭터 외형/GLB 로더 적용
-    this.character.applyCharacterSpec(this.activeChar);
+    // 저장된 의상 먼저 반영 후 3D 캐릭터/VRM 비동기 로더 실행 (초기 부팅 시 중복 로드 방지)
     this.character.setOutfit(this.charState.outfit);
     this.character.setOutfitTint(this.charState.tint);
+    this.character.applyCharacterSpec(this.activeChar);
 
     // 씬 설정 복원
     this.scene3d.setBloom(this.state.bloomEnabled);
