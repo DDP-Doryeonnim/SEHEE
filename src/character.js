@@ -145,6 +145,7 @@ export class CharacterController {
     this.glbActions = {};
     this.glbMorphMeshes = [];
     this.activeCharSpec = null;
+    this._loadToken = 0;
 
     // 컨테이너 루트
     this.containerRoot = new THREE.Group();
@@ -154,6 +155,8 @@ export class CharacterController {
     this._buildVectorRig();
     this._buildOutfits();
     this.setOutfit('mannequin');
+    // 초기 VRM/GLB 비동기 로딩 완료 전까지 기존 벡터 마네킹이 화면에 노출되지 않도록 숨김
+    this.vectorRoot.visible = false;
   }
 
   _initMaterials() {
@@ -787,6 +790,7 @@ export class CharacterController {
    * 캐릭터 외형 컬러 + 표준 .vrm 아바타 우선 로드 (실패 시 .glb -> 벡터 마네킹 폴백)
    */
   async applyCharacterSpec(charSpec) {
+    const token = ++this._loadToken;
     this.activeCharSpec = charSpec;
 
     // 벡터 마네킹(드라이버 겸 폴백)의 캐릭터별 외형 톤 반영
@@ -796,9 +800,10 @@ export class CharacterController {
       if (charSpec.appearance.irisColor != null) this.irisMat.color.setHex(charSpec.appearance.irisColor);
     }
 
-    // 기존 VRM / GLB 리소스 정리
-    this._clearVrmModel();
-    this._clearGlbModel();
+    // 기존 VRM / GLB 리소스 정리 (로딩 중에는 vectorRoot 숨김 유지)
+    this._clearVrmModel(false);
+    this._clearGlbModel(false);
+    this.vectorRoot.visible = false;
 
     // 1순위: VRM 아바타 로드 시도 (표준 소문자 경로 + 대소문자 구분 호스트 호환 폴백)
     const vrmCandidates = [...new Set(
@@ -807,8 +812,13 @@ export class CharacterController {
     for (const vrmUrl of vrmCandidates) {
       try {
         const probe = await fetch(vrmUrl, { method: 'HEAD' }).catch(() => null);
+        if (token !== this._loadToken) return { loadedVrm: false, loadedGlb: false };
         if (probe && !probe.ok && probe.status === 404) continue;
         const gltf = await this.gltfLoader.loadAsync(vrmUrl);
+        if (token !== this._loadToken) {
+          if (gltf?.userData?.vrm?.scene) VRMUtils.deepDispose(gltf.userData.vrm.scene);
+          return { loadedVrm: false, loadedGlb: false };
+        }
         const vrm = gltf?.userData?.vrm;
         if (vrm) {
           this._attachVrmModel(vrm);
@@ -821,10 +831,14 @@ export class CharacterController {
 
     // 2순위: 추후 assets/characters/{charId}/model.glb 파일이 투입되면 자동 로드·교체
     const modelUrl = charSpec?.assets?.modelUrl;
-    if (!modelUrl) return { loadedVrm: false, loadedGlb: false };
+    if (!modelUrl) {
+      if (token === this._loadToken) this.vectorRoot.visible = true;
+      return { loadedVrm: false, loadedGlb: false };
+    }
 
     try {
       const probe = await fetch(modelUrl, { method: 'HEAD' });
+      if (token !== this._loadToken) return { loadedVrm: false, loadedGlb: false };
       if (!probe.ok) {
         this.vectorRoot.visible = true;
         this.isGlbActive = false;
@@ -832,6 +846,7 @@ export class CharacterController {
       }
 
       const gltf = await this.gltfLoader.loadAsync(modelUrl);
+      if (token !== this._loadToken) return { loadedVrm: false, loadedGlb: false };
       if (gltf?.userData?.vrm) {
         this._attachVrmModel(gltf.userData.vrm);
         return { loadedVrm: true, loadedGlb: false };
@@ -839,13 +854,15 @@ export class CharacterController {
       this._attachGlbModel(gltf, charSpec);
       return { loadedVrm: false, loadedGlb: true };
     } catch {
-      this.vectorRoot.visible = true;
-      this.isGlbActive = false;
+      if (token === this._loadToken) {
+        this.vectorRoot.visible = true;
+        this.isGlbActive = false;
+      }
       return { loadedVrm: false, loadedGlb: false };
     }
   }
 
-  _clearVrmModel() {
+  _clearVrmModel(showFallback = true) {
     if (this.vrm) {
       if (this.vrmLookTarget.parent) {
         this.vrmLookTarget.parent.remove(this.vrmLookTarget);
@@ -864,7 +881,9 @@ export class CharacterController {
     this.vrmBones = {};
     this.vrmExprWeights = {};
     this.isVrmActive = false;
-    this.vectorRoot.visible = true;
+    if (showFallback) {
+      this.vectorRoot.visible = true;
+    }
   }
 
   _attachVrmModel(vrm) {
@@ -960,7 +979,7 @@ export class CharacterController {
     this.isGlbActive = false;
   }
 
-  _clearGlbModel() {
+  _clearGlbModel(showFallback = true) {
     if (this.glbRoot) {
       this.containerRoot.remove(this.glbRoot);
       this.glbRoot = null;
@@ -969,7 +988,7 @@ export class CharacterController {
     this.glbActions = {};
     this.glbMorphMeshes = [];
     this.isGlbActive = false;
-    if (!this.isVrmActive) {
+    if (showFallback && !this.isVrmActive) {
       this.vectorRoot.visible = true;
     }
   }
