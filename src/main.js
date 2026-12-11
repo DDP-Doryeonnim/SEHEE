@@ -1704,12 +1704,17 @@ class SeheeApp {
         testBtn.textContent = '립싱크 테스트';
       }
     }
-    this.showSubtitle(text);
+    const deferSubtitle = Boolean(speakOpts.queueAfterCurrent && this.voice.isSpeaking && this.voice.ttsEnabled);
+    if (!deferSubtitle) {
+      this.showSubtitle(text);
+    }
     this.voice.speak(
       text,
       { ...this.charState.voice, lang: this.activeChar.voice.lang },
       this.activeChar.voice.preferredNames,
-      speakOpts
+      deferSubtitle
+        ? { ...speakOpts, onStart: () => this.showSubtitle(text) }
+        : speakOpts
     );
   }
 

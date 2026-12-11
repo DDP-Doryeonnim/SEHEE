@@ -245,8 +245,9 @@ export class GeminiAIClient {
     this.deepPool = [];       // 3순위 심화 풀 [{ id, displayName, tier: 'deep' }]
     this.availableModels = []; // 전체 무료 허용 모델 (lightPool + deepPool)
 
-    // 모델별 개별 쿨다운 맵 (modelId -> cooldownUntilMs)
+    // 모델별 개별 쿨다운 맵 (modelId -> cooldownUntilMs) 및 Google Search 미지원 모델 캐시
     this.modelCooldowns = new Map();
+    this.searchUnsupportedModels = new Set();
     this._cooldownTicker = null;
 
     // 최근 사용 상태
@@ -725,6 +726,64 @@ export class GeminiAIClient {
     };
   }
 
+  _buildSearchFallbackResult(reason) {
+    const remainSec = Math.max(10, this.getMinCooldownRemainingSec() || 60);
+    let text = '실시간 검색 서버 응답이 지연돼서 정보를 못 가져왔어. 잠시 후 다시 물어봐 줄래?';
+    if (reason === 'rate_limit') {
+      text = `미안해, 지금 무료 검색 모델들의 사용량이 모두 다 차서 실시간 정보를 못 가져왔어. 약 ${remainSec}초 뒤에 다시 물어봐 줄래?`;
+    } else if (reason === 'no_key') {
+      text = '실시간 검색을 하려면 옵션에서 Google AI Studio API 키를 먼저 확인해 줘야 해.';
+    } else if (reason === 'offline') {
+      text = '지금 인터넷 연결이 끊겨 있어서 실시간 정보를 검색할 수 없어. 연결되면 바로 찾아줄게!';
+    }
+    return {
+      text,
+      pose: 'idle',
+      expr: 'shy',
+      motion: null,
+      tier: 3,
+      modelUsed: null,
+      isFallback: true,
+      reason
+    };
+  }
+
+  /**
+   * 실시간 Google Search Grounding 전용 전체 무료 Gemini 버전 순환 큐
+   * - gemma-* 등 검색 미지원 모델 원천 제외
+   * - deepPool -> lightPool -> 표준 무료 검색 지원 Gemini 버전 전체 순회 (429/미지원 시 다음 버전 자동 전환)
+   */
+  _buildSearchCandidateQueue(preferredModel) {
+    const rawOrder = [
+      ...this.deepPool.map(m => m.id),
+      ...this.lightPool.map(m => m.id),
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash'
+    ];
+
+    const pref = isAllowedFreeChatModel(preferredModel) ? preferredModel : null;
+    if (pref && !pref.toLowerCase().startsWith('gemma-') && getFreeModelTier(pref) === 'deep') {
+      rawOrder.unshift(pref);
+    }
+
+    const queue = [];
+    const seen = new Set();
+    for (const id of rawOrder) {
+      if (!id) continue;
+      const low = id.toLowerCase();
+      // gemma 계열 및 이미 google_search 미지원 판명 모델 제외
+      if (low.startsWith('gemma-')) continue;
+      if (!isAllowedFreeChatModel(id)) continue;
+      if (seen.has(low)) continue;
+      if (this.searchUnsupportedModels.has(id)) continue;
+      if (this.isModelInCooldown(id)) continue;
+      seen.add(low);
+      queue.push(id);
+    }
+    return queue;
+  }
+
   /**
    * 2순위 / 3순위용 가용 무료 모델 순환 큐 생성 (1회 순회, 무한 루프 방지)
    */
@@ -777,7 +836,7 @@ export class GeminiAIClient {
   async _callSingleModel({ modelId, apiKey, systemPrompt, contents, maxOutputTokens, temperature, enableGoogleSearch = false }) {
     const url = `${BASE_API}/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const controller = new AbortController();
-    const timeoutMs = enableGoogleSearch ? Math.max(12000, APP_CONSTANTS.AI_TIMEOUT_MS) : APP_CONSTANTS.AI_TIMEOUT_MS;
+    const timeoutMs = enableGoogleSearch ? 16000 : APP_CONSTANTS.AI_TIMEOUT_MS;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const isGemma = modelId.toLowerCase().startsWith('gemma-');
@@ -824,19 +883,39 @@ export class GeminiAIClient {
       if (res.status === 404) {
         return { kind: 'not_found', status: 404 };
       }
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
+      if (res.status === 401 || res.status === 403) {
         return { kind: 'auth_error', status: res.status };
+      }
+      if (res.status === 400) {
+        const errTxt = await res.text().catch(() => '');
+        if (/API_KEY_INVALID|API key not valid/i.test(errTxt)) {
+          return { kind: 'auth_error', status: 400 };
+        }
+        if (enableGoogleSearch) {
+          // 해당 모델이 google_search 도구를 지원하지 않거나 파라미터 불일치 -> 다음 버전으로 순환
+          return { kind: 'search_unsupported', status: 400, detail: errTxt.slice(0, 160) };
+        }
+        return { kind: 'bad_request', status: 400, detail: errTxt.slice(0, 160) };
       }
       if (!res.ok) {
         return { kind: 'cooldown', status: res.status, delayMs: APP_CONSTANTS.AI_COOLDOWN_MS };
       }
 
       const json = await res.json();
-      const rawText = json?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join(' ').trim();
+      const cand = json?.candidates?.[0];
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      // thinking 모델의 내부 추론(thought: true) 파트는 제외하고 실제 답변 텍스트만 추출
+      const rawText = parts
+        .filter(p => p && !p.thought && typeof p.text === 'string')
+        .map(p => p.text)
+        .join(' ')
+        .trim();
       if (!rawText) {
         return { kind: 'empty', status: 200 };
       }
-      return { kind: 'ok', rawText };
+      const gm = cand?.groundingMetadata;
+      const grounded = Boolean(gm?.webSearchQueries?.length || gm?.groundingChunks?.length);
+      return { kind: 'ok', rawText, grounded };
     } catch (err) {
       clearTimeout(timer);
       if (err && err.name === 'AbortError') return { kind: 'timeout' };
@@ -862,11 +941,15 @@ export class GeminiAIClient {
     const cleanKey = String(apiKey || '').trim();
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return this._buildFallbackResult('offline', personality);
+      return enableGoogleSearch
+        ? this._buildSearchFallbackResult('offline')
+        : this._buildFallbackResult('offline', personality);
     }
     if (!cleanKey) {
       this.emitStatus('');
-      return this._buildFallbackResult('no_key', personality);
+      return enableGoogleSearch
+        ? this._buildSearchFallbackResult('no_key')
+        : this._buildFallbackResult('no_key', personality);
     }
 
     // 2순위 vs 3순위 자동 판별 (실시간 검색 요청 시 자동 3순위 + Google Search Grounding)
@@ -890,7 +973,7 @@ export class GeminiAIClient {
       minute: '2-digit'
     });
     const searchDirective = useSearch
-      ? `\n[실시간 검색 지침]\n- 현재 시각: ${nowStr}\n- Google 검색 결과를 바탕으로 정확하고 최신 정보를 알려줘.\n- URL, 마크다운 기호, 출처 번호([1] 등) 없이 음성으로 듣기 자연스러운 간결한 한국어 구어체(2~3문장)로 대답해.`
+      ? `\n[실시간 검색 필수 지침]\n- 현재 시각: ${nowStr}\n- 반드시 Google 검색 도구를 사용해 실제 최신 사실을 확인한 뒤 대답해.\n- 확인된 핵심 정보(날씨 수치, 주요 뉴스 헤드라인, 최신 시세/경기 결과 등)를 정확하고 명확하게 2~4문장의 한국어 구어체로 알려줘.\n- URL, 마크다운 기호, 출처 번호([1] 등)는 절대 넣지 말고, 검색되지 않은 내용을 지어내거나 엉뚱한 잡담으로 넘기지 마.`
       : `\n[현재 시각] ${nowStr}`;
 
     const systemPrompt = buildCharacterSystemPrompt(
@@ -900,7 +983,10 @@ export class GeminiAIClient {
       { tier, includeMotionSchema }
     ) + searchDirective;
 
-    const historyLimit = tier === 3 ? APP_CONSTANTS.MAX_HISTORY_TURNS : APP_CONSTANTS.LIGHT_HISTORY_TURNS;
+    // 실시간 검색 시 불필요한 긴 과거 잡담이 검색 정확도를 방해하지 않도록 최근 6턴만 전달
+    const historyLimit = useSearch
+      ? 6
+      : (tier === 3 ? APP_CONSTANTS.MAX_HISTORY_TURNS : APP_CONSTANTS.LIGHT_HISTORY_TURNS);
     const recentHistory = this.history.slice(-historyLimit).map(h => ({
       role: h.role,
       parts: h.parts || [{ text: h.text || '' }]
@@ -922,21 +1008,25 @@ export class GeminiAIClient {
       { role: 'user', parts: userParts }
     ];
 
-    const maxOutputTokens = tier === 3 ? 560 : 160;
-    const temperature = tier === 3 ? 0.8 : 0.78;
-    const candidates = this._buildCandidateQueue(tier, model);
+    const maxOutputTokens = useSearch ? 1024 : (tier === 3 ? 560 : 160);
+    const temperature = useSearch ? 0.35 : (tier === 3 ? 0.8 : 0.78);
+    const candidates = useSearch
+      ? this._buildSearchCandidateQueue(model)
+      : this._buildCandidateQueue(tier, model);
 
-    // 모든 무료 모델이 쿨다운 상태 -> 즉시 1순위 로컬 20종 폴백
+    // 모든 무료 모델이 쿨다운 상태 -> 검색이면 정직한 안내, 일반 대화면 1순위 로컬 20종 폴백
     if (candidates.length === 0) {
       this.emitStatus(cleanKey);
-      return this._buildFallbackResult('rate_limit', personality);
+      return useSearch
+        ? this._buildSearchFallbackResult('rate_limit')
+        : this._buildFallbackResult('rate_limit', personality);
     }
 
     let lastFailReason = 'rate_limit';
 
-    // 가용 모델 목록 정확히 1회 순회 (429/503 시 해당 모델만 쿨다운 등록 후 다음 모델로 자동 전환)
+    // 가용 모델 목록 순회 (429/503 또는 google_search 미지원 400 시 다음 무료 Gemini 버전으로 자동 전환)
     for (const modelId of candidates) {
-      let attempt = await this._callSingleModel({
+      const attempt = await this._callSingleModel({
         modelId,
         apiKey: cleanKey,
         systemPrompt,
@@ -945,19 +1035,6 @@ export class GeminiAIClient {
         temperature,
         enableGoogleSearch: useSearch
       });
-
-      // 일부 모델이 google_search 도구를 지원하지 않아 400을 반환하면 도구 없이 1회 재시도
-      if (useSearch && attempt.kind === 'auth_error' && attempt.status === 400) {
-        attempt = await this._callSingleModel({
-          modelId,
-          apiKey: cleanKey,
-          systemPrompt,
-          contents,
-          maxOutputTokens,
-          temperature,
-          enableGoogleSearch: false
-        });
-      }
 
       if (attempt.kind === 'ok') {
         const parsed = parseEmotionTags(attempt.rawText);
@@ -972,7 +1049,9 @@ export class GeminiAIClient {
         this.lastUsedModel = modelId;
         this.emitStatus(cleanKey, {
           state: 'ready',
-          label: `${tier}순위 ${shortModelLabel(modelId)}`,
+          label: useSearch
+            ? `검색 ${shortModelLabel(modelId)}`
+            : `${tier}순위 ${shortModelLabel(modelId)}`,
           remainSec: 0
         });
 
@@ -983,6 +1062,7 @@ export class GeminiAIClient {
           motion: parsed.motion || null,
           tier,
           modelUsed: modelId,
+          grounded: Boolean(attempt.grounded),
           isFallback: false,
           reason: null
         };
@@ -991,6 +1071,18 @@ export class GeminiAIClient {
       if (attempt.kind === 'cooldown') {
         this.setModelCooldown(modelId, attempt.delayMs, cleanKey);
         lastFailReason = 'rate_limit';
+        continue;
+      }
+
+      if (attempt.kind === 'search_unsupported') {
+        // 이 모델 버전은 google_search 미지원 -> 도구 없이 엉뚱한 대답하지 말고 즉시 다음 Gemini 버전으로 순환
+        this.searchUnsupportedModels.add(modelId);
+        lastFailReason = 'timeout';
+        continue;
+      }
+
+      if (attempt.kind === 'bad_request' || attempt.kind === 'empty') {
+        lastFailReason = 'timeout';
         continue;
       }
 
@@ -1004,7 +1096,9 @@ export class GeminiAIClient {
       if (attempt.kind === 'auth_error') {
         this.keyValidated = false;
         this.emitStatus(cleanKey);
-        return this._buildFallbackResult('no_key', personality);
+        return useSearch
+          ? this._buildSearchFallbackResult('no_key')
+          : this._buildFallbackResult('no_key', personality);
       }
 
       if (attempt.kind === 'timeout') {
@@ -1018,9 +1112,11 @@ export class GeminiAIClient {
       }
     }
 
-    // 모든 후보 소진 -> 1순위 로컬 20종 대사로 안전 폴백
+    // 모든 후보 소진 -> 검색 요청은 잡담 대신 정직한 검색 한도/실패 안내, 일반 대화는 1순위 로컬 20종 폴백
     this.emitStatus(cleanKey);
-    return this._buildFallbackResult(lastFailReason, personality);
+    return useSearch
+      ? this._buildSearchFallbackResult(lastFailReason)
+      : this._buildFallbackResult(lastFailReason, personality);
   }
 
   chat(params) {

@@ -732,6 +732,7 @@ export class VoiceManager {
     if (this._queuedSpeech) {
       const next = this._queuedSpeech;
       this._queuedSpeech = null;
+      try { next.onStart?.(); } catch {}
       this.speak(next.text, next.voiceProfile, next.preferredNames);
       return;
     }
@@ -743,7 +744,7 @@ export class VoiceManager {
    * 한국어 내장 TTS 발화 + 실시간 립싱크 구동
    * - STT 녹음 세션 선종료(150ms/onend) + WebKit 600ms 워치독 재시도 + 대기 멘트 큐잉 지원
    */
-  async speak(text, voiceProfile = {}, preferredNames = [], { queueAfterCurrent = false } = {}) {
+  async speak(text, voiceProfile = {}, preferredNames = [], { queueAfterCurrent = false, onStart = null } = {}) {
     const cleanText = this._sanitizeTtsText(text);
     if (!cleanText) return { ok: false, engine: 'none', voiceLabel: '' };
 
@@ -754,7 +755,7 @@ export class VoiceManager {
 
     // 선행 대기 멘트가 아직 발화 중이고 queueAfterCurrent가 true면 자연스럽게 이어서 발화
     if (queueAfterCurrent && this.isSpeaking) {
-      this._queuedSpeech = { text: cleanText, voiceProfile, preferredNames };
+      this._queuedSpeech = { text: cleanText, voiceProfile, preferredNames, onStart };
       return { ok: true, engine: 'queued', voiceLabel: '' };
     }
 
