@@ -199,7 +199,9 @@ class SeheeApp {
 
     arm();
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
+      if (document.hidden) {
+        this.voice.stopSearchWaitingSound(0.1);
+      } else {
         this.voice.markNeedsReunlock();
         arm();
       }
@@ -1898,13 +1900,20 @@ class SeheeApp {
     this._setOrbState('thinking');
 
     const useRealtimeSearch = needsRealtimeSearch(text);
+    let searchStillRunning = useRealtimeSearch;
     if (useRealtimeSearch) {
-      // 검색 시작 즉시 '생각/검색 중' 포즈 + 선행 대기 멘트 발화 (백그라운드 검색·요약과 병렬 실행)
+      // 검색 시작 즉시 '생각/검색 중' 포즈 + 선행 대기 멘트 발화 (멘트 종료 후 검색이 남았을 때만 앰비언트 효과음 시작)
       if (!this.character.isLowPose() && !this.character.activeMotion) {
         this.character.setGesture('thinking_search', { duration: 10.0, loop: true });
         this.setExprAndSync('neutral');
       }
-      this.speakAndShow(pickSearchFillerLine());
+      this.speakAndShow(pickSearchFillerLine(), {
+        onComplete: () => {
+          if (searchStillRunning && this.aiBusy) {
+            this.voice.startSearchWaitingSound();
+          }
+        }
+      });
     }
 
     try {
@@ -1935,6 +1944,9 @@ class SeheeApp {
         });
       }
 
+      searchStillRunning = false;
+      this.voice.stopSearchWaitingSound(0.2);
+
       if (this.character.activeGesture === 'thinking_search') {
         this.character.clearGesture();
       }
@@ -1952,6 +1964,8 @@ class SeheeApp {
       this._applyVisualAction(result.pose, result.expr, result.motion || null);
       this.speakAndShow(result.text, { queueAfterCurrent: useRealtimeSearch });
     } finally {
+      searchStillRunning = false;
+      this.voice.stopSearchWaitingSound(0.2);
       if (this.character.activeGesture === 'thinking_search') {
         this.character.clearGesture();
       }

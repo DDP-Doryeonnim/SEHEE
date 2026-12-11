@@ -238,6 +238,15 @@ export class VoiceManager {
     this._speakSeq = 0;
     this._recognitionEndResolvers = [];
     this._queuedSpeech = null;
+    this._onCurrentSpeechEnd = null;
+
+    // Gemini Live 스타일 검색 대기 앰비언트 펄스/차임 상태 (Web Audio API 합성)
+    this._searchSoundActive = false;
+    this._searchSoundTimer = null;
+    this._searchSoundCleanupTimer = null;
+    this._searchSoundMasterGain = null;
+    this._searchSoundNodes = new Set();
+    this._searchSoundStep = 0;
 
     // iOS Safari 무음 스위치 우회 및 미디어(playback) 오디오 세션 고정용 공용 HTMLAudioElement
     this.ttsAudio = null;
@@ -739,11 +748,132 @@ export class VoiceManager {
     }
   }
 
+  /**
+   * Gemini Live 스타일 실시간 검색 대기 앰비언트 차임/펄스 루프 시작 (Web Audio API)
+   * - 외부 mp3 없이 OscillatorNode(sine) + BiquadFilterNode(lowpass) + GainNode로 은은한 1.45초 맥동 생성
+   */
+  startSearchWaitingSound() {
+    if (!this.ttsEnabled || this._searchSoundActive) return;
+    try {
+      this._activateMediaAudioSession();
+      const ctx = this._sessionAudioCtx;
+      if (!ctx || ctx.state === 'closed') return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      clearTimeout(this._searchSoundCleanupTimer);
+      this._searchSoundActive = true;
+      this._searchSoundStep = 0;
+
+      const master = ctx.createGain();
+      const now = ctx.currentTime;
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.linearRampToValueAtTime(1.0, now + 0.18);
+      master.connect(ctx.destination);
+      this._searchSoundMasterGain = master;
+
+      // 따뜻한 Major-9th 공명 하모닉 패턴 (저음량 · 로우패스 필터 적용)
+      const chords = [
+        [523.25, 659.25], // C5 + E5
+        [587.33, 783.99], // D5 + G5
+        [493.88, 739.99], // B4 + F#5
+        [523.25, 783.99]  // C5 + G5
+      ];
+
+      const triggerPulse = () => {
+        if (!this._searchSoundActive || !this._searchSoundMasterGain || !this._sessionAudioCtx) return;
+        const c = this._sessionAudioCtx;
+        if (c.state === 'suspended') {
+          c.resume().catch(() => {});
+        }
+        const pair = chords[this._searchSoundStep % chords.length];
+        this._searchSoundStep++;
+
+        const t0 = c.currentTime + 0.02;
+        const filter = c.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(920, t0);
+        filter.Q.setValueAtTime(0.7, t0);
+        filter.connect(this._searchSoundMasterGain);
+
+        pair.forEach((freq, idx) => {
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, t0);
+
+          const peak = idx === 0 ? 0.024 : 0.015;
+          const startAt = t0 + idx * 0.08;
+          gain.gain.setValueAtTime(0.0001, startAt);
+          gain.gain.linearRampToValueAtTime(peak, startAt + 0.28);
+          gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 1.18);
+
+          osc.connect(gain);
+          gain.connect(filter);
+          this._searchSoundNodes.add(osc);
+          osc.onended = () => {
+            this._searchSoundNodes.delete(osc);
+            try { osc.disconnect(); gain.disconnect(); } catch {}
+          };
+          osc.start(startAt);
+          osc.stop(startAt + 1.22);
+        });
+      };
+
+      triggerPulse();
+      this._searchSoundTimer = setInterval(triggerPulse, 1450);
+    } catch {
+      this.stopSearchWaitingSound(0);
+    }
+  }
+
+  /**
+   * 검색 대기 앰비언트 효과음 부드러운 페이드아웃 종료 (기본 0.2초, 멱등 안전)
+   */
+  stopSearchWaitingSound(fadeSec = 0.2) {
+    this._searchSoundActive = false;
+    clearInterval(this._searchSoundTimer);
+    this._searchSoundTimer = null;
+    clearTimeout(this._searchSoundCleanupTimer);
+
+    const master = this._searchSoundMasterGain;
+    const ctx = this._sessionAudioCtx;
+    this._searchSoundMasterGain = null;
+
+    const cleanupNodes = () => {
+      for (const osc of this._searchSoundNodes) {
+        try { osc.stop(); osc.disconnect(); } catch {}
+      }
+      this._searchSoundNodes.clear();
+      if (master) {
+        try { master.disconnect(); } catch {}
+      }
+    };
+
+    if (master && ctx && ctx.state !== 'closed' && fadeSec > 0) {
+      try {
+        const now = ctx.currentTime;
+        const curVal = Math.max(0.0001, master.gain.value || 1.0);
+        master.gain.cancelScheduledValues(now);
+        master.gain.setValueAtTime(curVal, now);
+        master.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+        this._searchSoundCleanupTimer = setTimeout(cleanupNodes, Math.round(fadeSec * 1000) + 45);
+        return;
+      } catch {
+        // 폴백 즉시 정리
+      }
+    }
+    cleanupNodes();
+  }
+
   _drainQueueOrRestartHandsFree(seq) {
     if (seq !== this._speakSeq) return;
     if (this._queuedSpeech) {
       const next = this._queuedSpeech;
       this._queuedSpeech = null;
+      this._onCurrentSpeechEnd = null;
+      this.stopSearchWaitingSound(0.2);
       try { next.onStart?.(); } catch {}
       // 선행 대기 멘트에서 최종 답변으로 무음·깜빡임 없이 직결 전환
       const nextSeq = ++this._speakSeq;
@@ -753,6 +883,12 @@ export class VoiceManager {
       this._playWebSpeech(next.text, next.voiceProfile, next.preferredNames, nextSeq, false);
       return;
     }
+    // 선행 대기 멘트 종료 시점 콜백 실행 (백그라운드 검색 진행 중이면 대기 효과음 시작)
+    if (this._onCurrentSpeechEnd) {
+      const cb = this._onCurrentSpeechEnd;
+      this._onCurrentSpeechEnd = null;
+      try { cb(); } catch {}
+    }
     // TTS 종료 후 300ms 뒤에 handsFree 음성 인식 재개 (발화/녹음 겹침 완전 차단)
     this._scheduleHandsFreeRestart(300);
   }
@@ -761,7 +897,7 @@ export class VoiceManager {
    * 한국어 내장 TTS 발화 + 실시간 립싱크 구동
    * - STT 녹음 세션 선종료(150ms/onend) + WebKit 600ms 워치독 재시도 + 대기 멘트 큐잉 지원
    */
-  async speak(text, voiceProfile = {}, preferredNames = [], { queueAfterCurrent = false, onStart = null } = {}) {
+  async speak(text, voiceProfile = {}, preferredNames = [], { queueAfterCurrent = false, onStart = null, onComplete = null } = {}) {
     const cleanText = this._sanitizeTtsText(text);
     if (!cleanText) return { ok: false, engine: 'none', voiceLabel: '' };
 
@@ -772,11 +908,15 @@ export class VoiceManager {
 
     // 선행 대기 멘트가 아직 발화 중이고 queueAfterCurrent가 true면 자연스럽게 이어서 발화
     if (queueAfterCurrent && this.isSpeaking) {
+      this._onCurrentSpeechEnd = null;
+      this.stopSearchWaitingSound(0.2);
       this._queuedSpeech = { text: cleanText, voiceProfile, preferredNames, onStart };
       return { ok: true, engine: 'queued', voiceLabel: '' };
     }
 
     this._queuedSpeech = null;
+    this._onCurrentSpeechEnd = typeof onComplete === 'function' ? onComplete : null;
+    this.stopSearchWaitingSound(0.2);
     const seq = ++this._speakSeq;
     this._stopActiveAudioOnly();
     clearTimeout(this._handsFreeTimer);
@@ -819,6 +959,8 @@ export class VoiceManager {
   stopSpeaking() {
     this._speakSeq++;
     this._queuedSpeech = null;
+    this._onCurrentSpeechEnd = null;
+    this.stopSearchWaitingSound(0.18);
     clearTimeout(this._handsFreeTimer);
     this._stopActiveAudioOnly();
   }
