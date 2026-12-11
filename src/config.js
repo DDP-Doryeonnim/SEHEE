@@ -11,24 +11,13 @@ export const APP_CONSTANTS = {
   DEFAULT_CHARACTER_ID: 'char_01',
   AI_TIMEOUT_MS: 8000,
   AI_COOLDOWN_MS: 60000, // 모델별 429 한도 초과 시 최소 60초 백오프
-  LIGHT_HISTORY_TURNS: 4, // 2순위 경량 풀 최근 4턴(2왕복)
-  MAX_HISTORY_TURNS: 6,   // 3순위 심화 풀 최근 6턴(3왕복)
+  LIGHT_HISTORY_TURNS: 24, // 최근 24턴(12왕복) 대화 컨텍스트 유지
+  MAX_HISTORY_TURNS: 30,   // 최대 30턴(15왕복) 대화 컨텍스트 유지
+  CHAT_MEMORY_STORAGE_KEY: 'sehee3d_memory_v1',
   TOUCH_COOLDOWN_MS: 1500,
   TOUCH_DRAG_THRESHOLD_PX: 8,
   SUBTITLE_FADE_MS: 5000,
   BGM_URL: './assets/audio/bgm.mp3'
-};
-
-export const GEMINI_TTS_CONFIG = {
-  MODEL: 'gemini-2.5-flash-preview-tts',
-  ENDPOINT: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent',
-  TIMEOUT_MS: 8000,
-  COOLDOWN_MS: 60000,
-  DEFAULT_VOICE_KEY: 'gemini-tts:Kore',
-  VOICES: [
-    { key: 'gemini-tts:Kore', voiceName: 'Kore', label: '[AI 성우] 세희 - 차분·다정 (Gemini 2.5 TTS)' },
-    { key: 'gemini-tts:Aoede', voiceName: 'Aoede', label: '[AI 성우] 세희 - 밝고 상냥 (Gemini 2.5 TTS)' }
-  ]
 };
 
 /**

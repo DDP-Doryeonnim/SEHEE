@@ -64,6 +64,28 @@ export const EXPR_TABLE = {
 
 export { VALID_POSES, VALID_EXPRS };
 
+/**
+ * AI 응답 텍스트·표정 키워드 기반 문맥 표현 제스처 자동 선택
+ */
+export function pickContextGestureFromText(text = '', expr = 'smile') {
+  const t = String(text || '').trim();
+  const e = String(expr || 'smile').toLowerCase();
+  if (/안녕|반가|오랜만|잘\s*잤|다녀왔|어서\s*와/.test(t)) return 'greeting_wave';
+  if (/응원|화이팅|파이팅|최고|잘했|멋져|대단/.test(t)) return 'thumbs_up';
+  if (/축하|신나|야호|와아|기뻐|좋아!/.test(t)) return 'clap_cheer';
+  if (/미안|아쉽|힘들|위로|괜찮아|걱정|토닥/.test(t)) return 'sigh_comfort';
+  if (/사랑|고마워|고맙|다정|마음|따뜻|소중/.test(t)) return 'heart_chest';
+  if (/깜짝|놀랐|정말\?|진짜\?|헉|어머/.test(t) || e === 'surprised') return 'surprise_lean';
+  if (/삐졌|흥|치|미워|장난/.test(t) || e === 'angry' || e === 'pout') return 'pout_arms';
+  if (/부끄|수줍|히히|헤헤|몰라/.test(t) || e === 'shy' || e === 'flustered') return 'cover_laugh';
+  if (/\?|궁금|왜|어떻게|글쎄|음\.\./.test(t)) return 'curious_tilt';
+  if (/맞아|응,|그래|좋아|알겠|당연/.test(t)) return 'agree_nod';
+  if (t.length >= 42) return 'emphasize_both';
+  if (t.length >= 22) return 'explain_one_hand';
+  if (e === 'happy' || e === 'bliss') return 'welcome_hands';
+  return 'explain_one_hand';
+}
+
 const DEFAULT_OUTFIT_COLORS = {
   casualTop: 0xefefef,
   casualBottom: 0x456b96,
@@ -125,6 +147,16 @@ export class CharacterController {
     this.microMotionTimer = 0;
     this.microMotionDuration = 1.0;
     this.microMotionSide = 1;
+
+    // 2-2) 문맥 표현 제스처(16종) & 미세 생명감(시선 사카드·더블 깜빡임) 상태
+    this.activeGesture = null;
+    this.gestureElapsed = 0;
+    this.gestureDuration = 3.2;
+    this.gestureLoop = false;
+    this._saccadeX = 0;
+    this._saccadeY = 0;
+    this._nextSaccade = 1.8;
+    this._doubleBlinkPending = false;
 
     // 3) 자유 행동 프로시저럴 모션 상태 (내장 16종 + AI 실시간 관절 JSON)
     this.activeMotion = null;
@@ -1696,6 +1728,28 @@ export class CharacterController {
     this.microMotionSide = Math.random() < 0.5 ? -1 : 1;
   }
 
+  /**
+   * 문맥 표현 제스처(16종) 실행 (thinking_search, listening, explain_one_hand 등)
+   */
+  setGesture(gestureId, { duration = 3.2, loop = false } = {}) {
+    if (!gestureId) {
+      this.clearGesture();
+      return;
+    }
+    this.activeGesture = gestureId;
+    this.gestureElapsed = 0;
+    this.gestureDuration = Math.max(0.8, duration);
+    this.gestureLoop = Boolean(loop);
+    this.idleAction = null;
+    this.idleExprOverride = null;
+  }
+
+  clearGesture() {
+    this.activeGesture = null;
+    this.gestureElapsed = 0;
+    this.gestureLoop = false;
+  }
+
   setTalking(talking) {
     this.isTalking = Boolean(talking);
   }
@@ -1734,7 +1788,11 @@ export class CharacterController {
       { id: 'neck_relax',       dur: 3.4, expr: 'sleepy' },   // 목 부드럽게 좌우 스트레칭
       { id: 'mini_wave',        dur: 2.8, expr: 'wink' },     // 가볍게 작은 손인사 + 윙크
       { id: 'hip_rest',         dur: 3.7, expr: 'smile' },    // 한쪽 손 허리에 올리고 S라인 휴식
-      { id: 'deep_breath',      dur: 3.0, expr: 'smile' }     // 깊게 숨 들이쉬며 가슴 펴기
+      { id: 'deep_breath',      dur: 3.0, expr: 'smile' },    // 깊게 숨 들이쉬며 가슴 펴기
+      { id: 'hands_behind_back',dur: 4.0, expr: 'relaxed' },  // 뒷짐 지고 여유롭게 서기
+      { id: 'double_hip_rest',  dur: 3.6, expr: 'playful' },  // 양손 허리 얹고 자신감 있게 서기
+      { id: 'chin_think_idle',  dur: 3.5, expr: 'neutral' },  // 턱 괴고 잠시 생각에 잠기기
+      { id: 'adjust_outfit',    dur: 3.2, expr: 'smile' }     // 옷매무새 가볍게 정리하기
     ];
     const pool = catalog.filter(c => c.id !== this.lastIdleAction);
     const chosen = pool[Math.floor(Math.random() * pool.length)];
@@ -2089,6 +2147,41 @@ export class CharacterController {
           shR[2] += 0.14 * inhale;
           elL[0] -= 0.12 * inhale;
           elR[0] -= 0.12 * inhale;
+        } else if (a === 'hands_behind_back') {
+          // 뒷짐 지고 여유롭게 서기
+          hPos[0] = Math.sin(p * Math.PI * 2) * 0.025 * env;
+          chRot[0] -= 0.05 * env;
+          hdRot[2] = Math.sin(p * Math.PI * 2) * 0.08 * env;
+          shL = [0.32 * env, 0.14 * env, -0.18 * env];
+          elL = [-0.62 * env, 0, 0.36 * env];
+          shR = [0.32 * env, -0.14 * env, 0.18 * env];
+          elR = [-0.62 * env, 0, -0.36 * env];
+        } else if (a === 'double_hip_rest') {
+          // 양손 허리 얹고 자신감 있게 서기
+          chRot[0] -= 0.06 * env;
+          hdRot[0] -= 0.04 * env;
+          shL = [0.12 * env, 0, -0.15 - 0.52 * env];
+          elL = [-0.28 * env, 0, 1.24 * env];
+          shR = [0.12 * env, 0,  0.15 + 0.52 * env];
+          elR = [-0.28 * env, 0, -1.24 * env];
+        } else if (a === 'chin_think_idle') {
+          // 턱 괴고 잠시 생각하기
+          hdRot[0] = -0.06 * env;
+          hdRot[2] = 0.14 * env;
+          shR = [-0.72 * env, 0.12 * env, 0.28 * env];
+          elR = [-1.45 * env, 0, -0.32 * env];
+          wrR = [0.18 * env, -0.35 * env, 0];
+          idleLookX = 0.0018 * env;
+          idleLookY = 0.0016 * env;
+        } else if (a === 'adjust_outfit') {
+          // 옷매무새 가볍게 정리하기
+          const brush = Math.sin(p * Math.PI * 4) * 0.09 * env;
+          hdRot[0] = 0.18 * env;
+          shL = [-0.34 * env, 0, -0.12];
+          elL = [-0.78 * env, 0, 0.44 * env + brush];
+          shR = [-0.34 * env, 0,  0.12];
+          elR = [-0.78 * env, 0, -0.44 * env - brush];
+          idleLookY = -0.0018 * env;
         }
 
         if (this.idleActionElapsed >= this.idleActionDuration) {
@@ -2400,6 +2493,163 @@ export class CharacterController {
       this.petSmoothDy = damp(this.petSmoothDy, 0, k);
       petBlushBoost = 0.55 * this.petBlushLevel;
     }
+
+    // 10-B. 문맥 표현 제스처 16종 오버레이 (검색/생각 중, 경청, 설명, 공감, 응원 등)
+    if (this.activeGesture && !this.activeMotion && this.flinchTimer <= 0) {
+      this.gestureElapsed += dt;
+      const gDur = Math.max(0.8, this.gestureDuration);
+      const gp = this.gestureLoop
+        ? ((this.gestureElapsed % gDur) / gDur)
+        : clamp(this.gestureElapsed / gDur, 0, 1);
+      const genv = this.gestureLoop
+        ? Math.min(1, this.gestureElapsed / 0.35)
+        : (gp < 0.18 ? Math.sin((gp / 0.18) * (Math.PI / 2)) : (gp > 0.78 ? Math.sin(((1 - gp) / 0.22) * (Math.PI / 2)) : 1));
+      const g = this.activeGesture;
+
+      if (g === 'thinking_search') {
+        // 정보 검색·생각 중 전용 포즈 (손가락 턱 괴기 + 시선 상단 이동)
+        hdRot[0] = -0.10 * genv;
+        hdRot[1] = Math.sin(t * 1.1) * 0.10 * genv;
+        hdRot[2] = 0.16 * genv;
+        nkRot[2] = 0.06 * genv;
+        shR = [-0.78 * genv, 0.14 * genv, 0.26 * genv];
+        elR = [-1.52 * genv, 0, -0.34 * genv];
+        wrR = [0.22 * genv, -0.32 * genv, 0];
+        shL = [-0.28 * genv, 0, -0.10];
+        elL = [-0.75 * genv, 0, 0.42 * genv];
+        idleLookX += 0.0022 * genv;
+        idleLookY += 0.0028 * genv;
+      } else if (g === 'listening') {
+        // 음성 입력 중 경청 포즈 (상체 살짝 기울이고 고개 갸웃)
+        abRot[0] += 0.06 * genv;
+        chRot[0] += 0.08 * genv;
+        hdRot[2] += 0.14 * genv;
+        hdRot[0] += 0.04 * genv;
+        shL = [-0.24 * genv, 0, -0.10];
+        elL = [-0.62 * genv, 0, 0.30 * genv];
+        shR = [-0.24 * genv, 0,  0.10];
+        elR = [-0.62 * genv, 0, -0.30 * genv];
+      } else if (g === 'greeting_wave') {
+        shR = [-0.28 * genv, 0.10 * genv, 0.15 + 2.05 * genv];
+        elR = [-0.20 * genv, 0, -0.48 * genv + Math.sin(t * 7.4) * 0.30 * genv];
+        wrR = [0, -0.35 * genv, Math.sin(t * 7.4) * 0.20 * genv];
+        hdRot[2] -= 0.10 * genv;
+      } else if (g === 'agree_nod') {
+        const nod = Math.sin(gp * Math.PI * 4) * genv;
+        hdRot[0] += Math.max(0, nod) * 0.22;
+        nkRot[0] += Math.max(0, nod) * 0.08;
+      } else if (g === 'curious_tilt') {
+        hdRot[2] += 0.24 * genv;
+        nkRot[2] += 0.08 * genv;
+        shR = [-0.36 * genv, 0, 0.22 * genv];
+        elR = [-0.88 * genv, 0, -0.22 * genv];
+      } else if (g === 'welcome_hands') {
+        chRot[0] += 0.06 * genv;
+        shL = [-0.46 * genv, 0, -0.12];
+        elL = [-1.05 * genv, 0, 0.48 * genv];
+        shR = [-0.46 * genv, 0,  0.12];
+        elR = [-1.05 * genv, 0, -0.48 * genv];
+      } else if (g === 'explain_one_hand') {
+        const beat = Math.sin(t * 4.5) * 0.10 * genv;
+        shR = [-0.48 * genv + beat, 0.08 * genv, 0.32 * genv];
+        elR = [-0.96 * genv, 0, -0.18 * genv];
+        wrR = [0.15 * genv, -0.40 * genv, beat];
+        hdRot[1] += 0.08 * genv;
+      } else if (g === 'emphasize_both') {
+        const beat = Math.sin(t * 4.2) * 0.08 * genv;
+        shL = [-0.42 * genv + beat, -0.08 * genv, -0.38 * genv];
+        elL = [-0.82 * genv, 0, 0.16 * genv];
+        shR = [-0.42 * genv - beat,  0.08 * genv,  0.38 * genv];
+        elR = [-0.82 * genv, 0, -0.16 * genv];
+      } else if (g === 'heart_chest') {
+        chRot[0] += 0.05 * genv;
+        hdRot[2] += 0.12 * genv;
+        shR = [-0.56 * genv, 0.15 * genv, 0.14 * genv];
+        elR = [-1.35 * genv, 0, -0.58 * genv];
+        shL = [-0.30 * genv, 0, -0.10];
+        elL = [-0.72 * genv, 0, 0.35 * genv];
+      } else if (g === 'cover_laugh') {
+        hdRot[0] += 0.08 * genv;
+        hdRot[2] += 0.14 * genv;
+        shR = [-0.82 * genv, 0.18 * genv, 0.24 * genv];
+        elR = [-1.58 * genv, 0, -0.42 * genv];
+      } else if (g === 'pout_arms') {
+        hRot[1] -= 0.14 * genv;
+        hdRot[1] += 0.22 * genv;
+        hdRot[2] -= 0.10 * genv;
+        shL = [-0.48 * genv, 0, -0.06];
+        elL = [-1.22 * genv, 0, 0.66 * genv];
+        shR = [-0.44 * genv, 0,  0.06];
+        elR = [-1.16 * genv, 0, -0.64 * genv];
+      } else if (g === 'surprise_lean') {
+        hPos[2] -= 0.04 * genv;
+        chRot[0] -= 0.12 * genv;
+        hdRot[0] -= 0.12 * genv;
+        shL = [-0.54 * genv, 0, -0.26 * genv];
+        elL = [-1.12 * genv, 0, 0.22 * genv];
+        shR = [-0.54 * genv, 0,  0.26 * genv];
+        elR = [-1.12 * genv, 0, -0.22 * genv];
+      } else if (g === 'clap_cheer') {
+        const clap = Math.abs(Math.sin(t * 9.0)) * genv;
+        hPos[1] += clap * 0.012;
+        shL = [-0.55 * genv, 0, -0.14];
+        elL = [-1.15 * genv, 0, (0.48 + clap * 0.22) * genv];
+        shR = [-0.55 * genv, 0,  0.14];
+        elR = [-1.15 * genv, 0, -(0.48 + clap * 0.22) * genv];
+      } else if (g === 'thumbs_up') {
+        shR = [-0.66 * genv, 0.08 * genv, 0.32 * genv];
+        elR = [-1.05 * genv, 0, -0.18 * genv];
+        wrR = [0.15 * genv, -0.50 * genv, 0.12 * genv];
+        hdRot[2] -= 0.10 * genv;
+      } else if (g === 'sigh_comfort') {
+        hPos[1] -= 0.010 * genv;
+        chRot[0] += 0.10 * genv;
+        hdRot[0] += 0.14 * genv;
+        shL[2] += 0.06 * genv;
+        shR[2] -= 0.06 * genv;
+      } else if (g === 'confident_pose') {
+        chRot[0] -= 0.08 * genv;
+        shL = [0.10 * genv, 0, -0.15 - 0.50 * genv];
+        elL = [-0.28 * genv, 0, 1.22 * genv];
+        shR = [-0.36 * genv, 0, 0.42 * genv];
+        elR = [-0.62 * genv, 0, -0.18 * genv];
+      }
+
+      if (!this.gestureLoop && this.gestureElapsed >= gDur) {
+        this.activeGesture = null;
+        this.gestureElapsed = 0;
+      }
+    }
+
+    // 10-C. 발화 중 억양/음절 연동 미세 상체·머리·손목 제스처 + 시선 사카드
+    if (this.isTalking && !this.activeMotion) {
+      const talkCadence = Math.sin(t * 5.2);
+      const talkAccent = Math.sin(t * 2.7 + 0.8);
+      hdRot[0] += talkCadence * 0.035;
+      hdRot[2] += talkAccent * 0.04;
+      chRot[0] += talkAccent * 0.022;
+      wrR[0] += talkCadence * 0.08;
+      wrL[0] -= talkCadence * 0.06;
+    }
+
+    this._nextSaccade -= dt;
+    if (this._nextSaccade <= 0) {
+      this._saccadeX = (Math.random() - 0.5) * 0.0024;
+      this._saccadeY = (Math.random() - 0.5) * 0.0014;
+      this._nextSaccade = 1.4 + Math.random() * 2.6;
+    }
+    idleLookX += this._saccadeX;
+    idleLookY += this._saccadeY;
+
+    // 10-D. 해부학적 관절 각도 안전 클램핑 (팔·어깨 메쉬 뚫림 및 기괴한 꺾임 원천 차단)
+    hdRot[0] = clamp(hdRot[0], -0.48, 0.52);
+    hdRot[1] = clamp(hdRot[1], -0.68, 0.68);
+    hdRot[2] = clamp(hdRot[2], -0.42, 0.42);
+    nkRot[0] = clamp(nkRot[0], -0.32, 0.36);
+    nkRot[1] = clamp(nkRot[1], -0.38, 0.38);
+    nkRot[2] = clamp(nkRot[2], -0.28, 0.28);
+    elL[0] = clamp(elL[0], -2.25, 0.08);
+    elR[0] = clamp(elR[0], -2.25, 0.08);
 
     // 11-A. 저자세(앉기/눕기) <-> 서기/모션 전환 시 Cubic Ease-In-Out + 단계적 기립 시퀀스
     if (this.poseTransitionActive && this.poseSnapStart && this.flinchTimer <= 0) {

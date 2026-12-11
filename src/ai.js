@@ -57,6 +57,50 @@ export function classifyConversationTier(text, { hasImage = false, lastTier = 2 
 }
 
 /**
+ * 실시간 외부 정보 검색(Google Search Grounding) 필요 여부 판별
+ */
+export function needsRealtimeSearch(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length < 2) return false;
+  const realtimePattern =
+    /(날씨|기온|미세먼지|초미세먼지|강수|태풍|비\s*와|눈\s*와|뉴스|속보|헤드라인|최신\s*(소식|정보|이슈|트렌드|영화|노래|게임)|주가|주식|코스피|코스닥|나스닥|비트코인|코인\s*시세|환율|달러\s*얼마|금값|유가|경기\s*결과|야구|축구|프로야구|프리미어리그|순위|실시간|오늘\s*(이슈|사건|뉴스|날씨|환율|경기)|요즘\s*(인기|화제|유행|트렌드)|검색\s*해|찾아\s*봐|알아\s*봐\s*줘)/;
+  return realtimePattern.test(t);
+}
+
+const SEARCH_FILLER_LINES = [
+  '잠시만요, 최신 정보를 찾아보고 있어요.',
+  '지금 바로 확인해 드릴게요, 조금만 기다려 주세요.',
+  '어디 보자, 실시간 소식을 검색 중이에요.',
+  '최신 날씨랑 정보를 확인하고 있어요, 금방 알려드릴게요.',
+  '잠깐만요, 정확한 내용을 바로 찾아볼게요.',
+  '지금 최신 자료를 살펴보고 있어요, 곧 말씀드릴게요.',
+  '음, 최신 소식을 확인해 볼게요. 잠시만 기다려 줘요.',
+  '바로 검색해 보고 있어요! 조금만 기다려 주세요.',
+  '실시간 정보를 확인하는 중이에요, 금방 정리해서 알려드릴게요.',
+  '어디 보자, 지금 막 올라온 최신 정보를 찾고 있어요.'
+];
+let _lastSearchFillerIdx = -1;
+
+export function pickSearchFillerLine() {
+  let idx = Math.floor(Math.random() * SEARCH_FILLER_LINES.length);
+  if (idx === _lastSearchFillerIdx) {
+    idx = (idx + 1) % SEARCH_FILLER_LINES.length;
+  }
+  _lastSearchFillerIdx = idx;
+  return SEARCH_FILLER_LINES[idx];
+}
+
+function sanitizeSpokenText(text) {
+  return String(text || '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\[\d+(?:\s*,\s*\d+)*\]/g, '')
+    .replace(/[*#_`~>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * 응답 문자열에서 중첩 중괄호를 포함한 [MOTION:{...}] 블록을 안전하게 추출
  */
 function extractMotionBlock(rawText) {
@@ -136,13 +180,12 @@ export function parseEmotionTags(rawText) {
     if (VALID_EXPRS.has(e)) expr = e;
   }
 
-  text = text
-    .replace(/\[\s*(?:POSE|EXPR)\s*:\s*[A-Za-z0-9_]+\s*\]/gi, '')
-    .replace(/```(?:json)?[\s\S]*?```/gi, '')
-    .replace(/\*\*/g, '')
-    .replace(/^\s*[-*•]\s*/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  text = sanitizeSpokenText(
+    text
+      .replace(/\[\s*(?:POSE|EXPR)\s*:\s*[A-Za-z0-9_]+\s*\]/gi, '')
+      .replace(/```(?:json)?[\s\S]*?```/gi, '')
+      .replace(/^\s*[-*•]\s*/gm, '')
+  );
 
   return {
     pose: pose || 'idle',
@@ -193,7 +236,8 @@ function parseRetryDelayMs(res, bodyText = '') {
 export class GeminiAIClient {
   constructor({ onStatusChange } = {}) {
     this.onStatusChange = onStatusChange || (() => {});
-    this.history = []; // 최대 6턴 저장 (2순위=최근 4턴, 3순위=최근 6턴 슬라이스)
+    this.history = []; // 최근 최대 30턴 영구 기억 (localStorage sehee3d_memory_v1)
+    this.memorySummary = { facts: [], topics: [], updatedAt: 0 };
     this.keyValidated = false;
 
     // 무료 허용 모델 동적 풀
@@ -208,11 +252,107 @@ export class GeminiAIClient {
     // 최근 사용 상태
     this.lastTier = 2;
     this.lastUsedModel = APP_CONSTANTS.DEFAULT_MODEL;
+
+    this._loadPersistentMemory();
+  }
+
+  _loadPersistentMemory() {
+    try {
+      const raw = globalThis?.localStorage?.getItem(APP_CONSTANTS.CHAT_MEMORY_STORAGE_KEY || 'sehee3d_memory_v1');
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.history)) {
+        this.history = parsed.history
+          .filter(item => item && (item.role === 'user' || item.role === 'model') && typeof item.text === 'string' && item.text.trim())
+          .slice(-APP_CONSTANTS.MAX_HISTORY_TURNS)
+          .map(item => ({
+            role: item.role,
+            text: item.text,
+            ts: Number(item.ts) || Date.now(),
+            parts: [{ text: item.text }]
+          }));
+      }
+      if (parsed?.summary && typeof parsed.summary === 'object') {
+        this.memorySummary = {
+          facts: Array.isArray(parsed.summary.facts) ? parsed.summary.facts.slice(-12) : [],
+          topics: Array.isArray(parsed.summary.topics) ? parsed.summary.topics.slice(-8) : [],
+          updatedAt: Number(parsed.summary.updatedAt) || 0
+        };
+      }
+    } catch {
+      // 파싱 실패 시 빈 메모리로 안전 시작
+    }
+  }
+
+  _savePersistentMemory() {
+    try {
+      const payload = {
+        history: this.history.map(h => ({
+          role: h.role,
+          text: h.text || h.parts?.[0]?.text || '',
+          ts: h.ts || Date.now()
+        })),
+        summary: this.memorySummary
+      };
+      globalThis?.localStorage?.setItem(
+        APP_CONSTANTS.CHAT_MEMORY_STORAGE_KEY || 'sehee3d_memory_v1',
+        JSON.stringify(payload)
+      );
+    } catch {
+      // 스토리지 용량/프라이빗 모드 예외 무시
+    }
+  }
+
+  _compressOldTurnsIntoSummary(droppedTurns) {
+    if (!Array.isArray(droppedTurns) || droppedTurns.length === 0) return;
+    const facts = new Set(this.memorySummary.facts || []);
+    const topics = new Set(this.memorySummary.topics || []);
+
+    for (const turn of droppedTurns) {
+      if (turn.role !== 'user') continue;
+      const txt = String(turn.text || turn.parts?.[0]?.text || '').trim();
+      if (!txt) continue;
+
+      // 사용자 이름/호칭/취향/약속/계획 등 핵심 사실 추출
+      if (/(내\s*이름은|나는\s*.+야|불러\s*줘|좋아해|싫어해|취미는|직업은|약속|기억해|생일은|살고\s*있)/.test(txt)) {
+        facts.add(txt.slice(0, 60));
+      } else if (txt.length >= 10) {
+        topics.add(txt.slice(0, 38));
+      }
+    }
+
+    this.memorySummary = {
+      facts: [...facts].slice(-12),
+      topics: [...topics].slice(-8),
+      updatedAt: Date.now()
+    };
+  }
+
+  getCompressedMemoryPrompt() {
+    const parts = [];
+    if (this.memorySummary.facts?.length) {
+      parts.push(`핵심 사용자 기억: ${this.memorySummary.facts.join(' / ')}`);
+    }
+    if (this.memorySummary.topics?.length) {
+      parts.push(`이전 대화 주제: ${this.memorySummary.topics.join(', ')}`);
+    }
+    return parts.join('\n');
   }
 
   clearHistory() {
     this.history = [];
     this.lastTier = 2;
+  }
+
+  clearPersistentMemory() {
+    this.history = [];
+    this.memorySummary = { facts: [], topics: [], updatedAt: 0 };
+    this.lastTier = 2;
+    try {
+      globalThis?.localStorage?.removeItem(APP_CONSTANTS.CHAT_MEMORY_STORAGE_KEY || 'sehee3d_memory_v1');
+    } catch {
+      // 무시
+    }
   }
 
   setKeyValidated(valid, apiKey = '') {
@@ -344,10 +484,16 @@ export class GeminiAIClient {
   }
 
   _pushHistory(role, text) {
-    this.history.push({ role, parts: [{ text }] });
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    this.history.push({ role, text: clean, ts: Date.now(), parts: [{ text: clean }] });
     if (this.history.length > APP_CONSTANTS.MAX_HISTORY_TURNS) {
-      this.history = this.history.slice(-APP_CONSTANTS.MAX_HISTORY_TURNS);
+      const overflow = this.history.length - APP_CONSTANTS.MAX_HISTORY_TURNS;
+      const dropped = this.history.slice(0, overflow);
+      this._compressOldTurnsIntoSummary(dropped);
+      this.history = this.history.slice(overflow);
     }
+    this._savePersistentMemory();
   }
 
   /**
@@ -626,12 +772,13 @@ export class GeminiAIClient {
   }
 
   /**
-   * 단일 모델 생성 호출 (gemma-4의 system_instruction 호환 처리 포함)
+   * 단일 모델 생성 호출 (gemma-4의 system_instruction 호환 + Google Search Grounding 지원)
    */
-  async _callSingleModel({ modelId, apiKey, systemPrompt, contents, maxOutputTokens, temperature }) {
+  async _callSingleModel({ modelId, apiKey, systemPrompt, contents, maxOutputTokens, temperature, enableGoogleSearch = false }) {
     const url = `${BASE_API}/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), APP_CONSTANTS.AI_TIMEOUT_MS);
+    const timeoutMs = enableGoogleSearch ? Math.max(12000, APP_CONSTANTS.AI_TIMEOUT_MS) : APP_CONSTANTS.AI_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const isGemma = modelId.toLowerCase().startsWith('gemma-');
     let body;
@@ -656,6 +803,9 @@ export class GeminiAIClient {
         contents,
         generationConfig: { temperature, maxOutputTokens }
       };
+      if (enableGoogleSearch) {
+        body.tools = [{ google_search: {} }];
+      }
     }
 
     try {
@@ -706,7 +856,8 @@ export class GeminiAIClient {
     character,
     personality = 'innocent',
     memoryContext = '',
-    forceTier = null
+    forceTier = null,
+    enableGoogleSearch = false
   }) {
     const cleanKey = String(apiKey || '').trim();
 
@@ -718,22 +869,42 @@ export class GeminiAIClient {
       return this._buildFallbackResult('no_key', personality);
     }
 
-    // 2순위 vs 3순위 자동 판별
-    const tier = forceTier || classifyConversationTier(userText, {
-      hasImage: Boolean(imageBase64),
-      lastTier: this.lastTier
-    });
+    // 2순위 vs 3순위 자동 판별 (실시간 검색 요청 시 자동 3순위 + Google Search Grounding)
+    const useSearch = Boolean(enableGoogleSearch) && !imageBase64;
+    const tier = useSearch
+      ? 3
+      : (forceTier || classifyConversationTier(userText, {
+        hasImage: Boolean(imageBase64),
+        lastTier: this.lastTier
+      }));
 
-    const includeMotionSchema = tier === 3 && !imageBase64 && needsMotionSchema(userText);
+    const includeMotionSchema = tier === 3 && !imageBase64 && !useSearch && needsMotionSchema(userText);
+    const compressedMem = this.getCompressedMemoryPrompt();
+    const combinedMemory = [memoryContext, compressedMem].filter(Boolean).join('\n');
+    const nowStr = new Date().toLocaleString('ko-KR', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    const searchDirective = useSearch
+      ? `\n[실시간 검색 지침]\n- 현재 시각: ${nowStr}\n- Google 검색 결과를 바탕으로 정확하고 최신 정보를 알려줘.\n- URL, 마크다운 기호, 출처 번호([1] 등) 없이 음성으로 듣기 자연스러운 간결한 한국어 구어체(2~3문장)로 대답해.`
+      : `\n[현재 시각] ${nowStr}`;
+
     const systemPrompt = buildCharacterSystemPrompt(
       character,
       personality,
-      tier === 3 ? memoryContext : '',
+      combinedMemory,
       { tier, includeMotionSchema }
-    );
+    ) + searchDirective;
 
     const historyLimit = tier === 3 ? APP_CONSTANTS.MAX_HISTORY_TURNS : APP_CONSTANTS.LIGHT_HISTORY_TURNS;
-    const recentHistory = this.history.slice(-historyLimit);
+    const recentHistory = this.history.slice(-historyLimit).map(h => ({
+      role: h.role,
+      parts: h.parts || [{ text: h.text || '' }]
+    }));
 
     const userParts = [];
     if (userText) userParts.push({ text: userText });
@@ -765,14 +936,28 @@ export class GeminiAIClient {
 
     // 가용 모델 목록 정확히 1회 순회 (429/503 시 해당 모델만 쿨다운 등록 후 다음 모델로 자동 전환)
     for (const modelId of candidates) {
-      const attempt = await this._callSingleModel({
+      let attempt = await this._callSingleModel({
         modelId,
         apiKey: cleanKey,
         systemPrompt,
         contents,
         maxOutputTokens,
-        temperature
+        temperature,
+        enableGoogleSearch: useSearch
       });
+
+      // 일부 모델이 google_search 도구를 지원하지 않아 400을 반환하면 도구 없이 1회 재시도
+      if (useSearch && attempt.kind === 'auth_error' && attempt.status === 400) {
+        attempt = await this._callSingleModel({
+          modelId,
+          apiKey: cleanKey,
+          systemPrompt,
+          contents,
+          maxOutputTokens,
+          temperature,
+          enableGoogleSearch: false
+        });
+      }
 
       if (attempt.kind === 'ok') {
         const parsed = parseEmotionTags(attempt.rawText);

@@ -2,7 +2,7 @@
  * 음성 입출력 (Web Speech API STT / TTS) · 립싱크 연동 · 핸즈프리 · 오디오 언락 · 선택 BGM
  */
 
-import { APP_CONSTANTS, GEMINI_TTS_CONFIG } from './config.js';
+import { APP_CONSTANTS } from './config.js';
 
 /**
  * 파란 물결 타원 오브 60fps 유체 웨이브 렌더러 (ChatGPT / Gemini Live 스타일)
@@ -57,31 +57,9 @@ export class VoiceOrbRenderer {
   }
 
   async _tryStartMicAnalyser() {
-    if (this._micStream) return;
-    if (!navigator?.mediaDevices?.getUserMedia) return;
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      if (this.state !== 'listening') {
-        stream.getTracks().forEach(t => t.stop());
-        return;
-      }
-      const ctx = new AudioCtx();
-      const src = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      analyser.smoothingTimeConstant = 0.78;
-      src.connect(analyser);
-
-      this._micStream = stream;
-      this._audioCtx = ctx;
-      this._analyser = analyser;
-      this._freqData = new Uint8Array(analyser.frequencyBinCount);
-    } catch {
-      // 마이크 점유 충돌 또는 권한 미허용 시 자연스러운 합성 파동으로 무에러 폴백
-      this._stopMicAnalyser();
-    }
+    // 반복 getUserMedia() 호출로 인한 마이크 권한 팝업 및 iOS 오디오 세션 충돌 방지:
+    // SpeechRecognition 전용 마이크 점유를 보장하고 오브는 부드러운 합성 파동으로 렌더링
+    return;
   }
 
   _stopMicAnalyser() {
@@ -231,59 +209,18 @@ export class VoiceOrbRenderer {
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
-function base64ToUint8Array(b64) {
-  const bin = atob(b64);
-  const len = bin.length;
-  const out = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
-function pcm16ToWavBlob(pcmBytes, sampleRate = 24000, numChannels = 1, bitsPerSample = 16) {
-  const byteRate = sampleRate * numChannels * (bitsPerSample >> 3);
-  const blockAlign = numChannels * (bitsPerSample >> 3);
-  const dataSize = pcmBytes.byteLength;
-  const wavBuffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(wavBuffer);
-
-  const writeStr = (offset, str) => {
-    for (let i = 0; i < str.length; i++) {
-      view.setUint8(offset + i, str.charCodeAt(i));
-    }
-  };
-
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + dataSize, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // Linear PCM
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  writeStr(36, 'data');
-  view.setUint32(40, dataSize, true);
-  new Uint8Array(wavBuffer, 44).set(pcmBytes);
-
-  return new Blob([wavBuffer], { type: 'audio/wav' });
-}
-
 export class VoiceManager {
-  constructor({ onTalkingChange, onListenStateChange, onTranscript, onSttError, onUnsupported, onVoicesLoaded, getApiKey } = {}) {
+  constructor({ onTalkingChange, onListenStateChange, onTranscript, onSttError, onUnsupported, onVoicesLoaded } = {}) {
     this.onTalkingChange = onTalkingChange || (() => {});
     this.onListenStateChange = onListenStateChange || (() => {});
     this.onTranscript = onTranscript || (() => {});
     this.onSttError = onSttError || (() => {});
     this.onUnsupported = onUnsupported || (() => {});
     this.onVoicesLoaded = onVoicesLoaded || (() => {});
-    this.getApiKey = getApiKey || (() => '');
 
     this.ttsEnabled = true;
-    this.handsFree = false;
+    this.handsFree = true;
+    this.micEnabled = true;
     this.isListening = false;
     this.isSpeaking = false;
     this.audioUnlocked = false;
@@ -291,17 +228,18 @@ export class VoiceManager {
     this._sessionAudioCtx = null;
     this._silentChannelTimer = null;
     this._userInitiatedVoice = false;
+    this._pendingAutoMic = false;
     this._micUnavailable = false;
     this.voices = [];
     this._safetyTimer = null;
+    this._ttsStartWatchdog = null;
     this._handsFreeTimer = null;
     this._speakSeq = 0;
+    this._recognitionEndResolvers = [];
+    this._queuedSpeech = null;
 
-    // 1순위 Gemini 2.5 Flash TTS 공용 HTMLAudioElement (iOS Safari 자동재생·무음 모드 우회 재사용)
+    // iOS Safari 무음 스위치 우회 및 미디어(playback) 오디오 세션 고정용 공용 HTMLAudioElement
     this.ttsAudio = null;
-    this._ttsBlobUrl = null;
-    this._geminiTtsAbort = null;
-    this._geminiTtsCooldownUntil = 0;
     if (typeof Audio !== 'undefined') {
       const audio = new Audio();
       audio.preload = 'auto';
@@ -393,6 +331,10 @@ export class VoiceManager {
     rec.onend = () => {
       this.isListening = false;
       this.onListenStateChange(false, '');
+      if (this._recognitionEndResolvers.length > 0) {
+        const list = this._recognitionEndResolvers.splice(0);
+        list.forEach(fn => { try { fn(); } catch {} });
+      }
     };
 
     this.recognition = rec;
@@ -586,179 +528,104 @@ export class VoiceManager {
     this.onTalkingChange(next);
   }
 
-  _revokeTtsBlobUrl() {
-    if (this._ttsBlobUrl) {
-      try { URL.revokeObjectURL(this._ttsBlobUrl); } catch {}
-      this._ttsBlobUrl = null;
+  /**
+   * 부팅 시 마이크 권한 확인 및 자동 활성화 (허용 상태면 즉시 시작, 차단/미결정 시 첫 제스처에서 자동 개시)
+   */
+  async tryAutoStartMicrophone({ micEnabled = true } = {}) {
+    this.micEnabled = Boolean(micEnabled);
+    if (!this.micEnabled || !this.recognition || this._micUnavailable || this.isListening || this.isSpeaking) {
+      return false;
+    }
+
+    let permState = 'unknown';
+    try {
+      if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+        const status = await navigator.permissions.query({ name: 'microphone' });
+        permState = status?.state || 'unknown';
+      }
+    } catch {
+      // iOS Safari 등 permissions.query('microphone') 미지원 환경 무시
+    }
+
+    if (permState === 'denied') {
+      this._micUnavailable = true;
+      this._pendingAutoMic = false;
+      return false;
+    }
+
+    if (permState === 'granted') {
+      this._userInitiatedVoice = true;
+      this._pendingAutoMic = false;
+      try {
+        this.recognition.start();
+        return true;
+      } catch {
+        this._pendingAutoMic = true;
+        return false;
+      }
+    }
+
+    // 최초 로드에서 제스처 없이 마이크 시작이 제한되는 브라우저/iOS는 첫 터치 시 자동 개시
+    this._pendingAutoMic = true;
+    return false;
+  }
+
+  /**
+   * 화면 첫 터치·클릭 시 보류된 자동 마이크 활성화 실행
+   */
+  tryStartPendingAutoMic() {
+    if (!this._pendingAutoMic || !this.micEnabled || !this.recognition || this._micUnavailable) {
+      return false;
+    }
+    this._pendingAutoMic = false;
+    if (this.isListening || this.isSpeaking) return false;
+    this._userInitiatedVoice = true;
+    try {
+      this.recognition.start();
+      return true;
+    } catch {
+      return false;
     }
   }
 
   /**
-   * 1순위: Gemini 2.5 Flash TTS REST API 호출 및 Raw PCM(24kHz 16-bit LE Mono) -> WAV Blob 변환
-   * - API 키 없음 / 429(60초 쿨다운) / 오류 / 8초 타임아웃 시 콘솔 도배·팝업 없이 { blob: null, reason } 반환
+   * TTS 발화 전 음성 인식(SpeechRecognition)을 먼저 종료하고 오디오 세션 해제를 대기(최대 150ms)
    */
-  async _synthesizeGeminiTtsBlob(cleanText, voiceName = 'Kore', apiKey = '', seq) {
-    const key = String(apiKey || '').trim();
-    if (!key) return { blob: null, reason: 'no_key' };
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { blob: null, reason: 'offline' };
-    if (Date.now() < this._geminiTtsCooldownUntil) return { blob: null, reason: 'cooldown_429' };
-
-    const controller = new AbortController();
-    this._geminiTtsAbort = controller;
-    let timedOut = false;
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      try { controller.abort(); } catch {}
-    }, GEMINI_TTS_CONFIG.TIMEOUT_MS);
-
-    try {
-      const url = `${GEMINI_TTS_CONFIG.ENDPOINT}?key=${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: cleanText }] }],
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: voiceName || 'Kore' }
-              }
-            }
-          }
-        })
-      });
-
-      if (seq !== this._speakSeq) return { blob: null, reason: 'aborted' };
-
-      if (res.status === 429) {
-        this._geminiTtsCooldownUntil = Date.now() + GEMINI_TTS_CONFIG.COOLDOWN_MS;
-        return { blob: null, reason: 'quota_429' };
-      }
-      if (!res.ok) {
-        return { blob: null, reason: `http_${res.status}` };
-      }
-
-      const data = await res.json();
-      if (seq !== this._speakSeq) return { blob: null, reason: 'aborted' };
-
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const audioPart = parts.find(p => p?.inlineData?.data);
-      const inlineData = audioPart?.inlineData;
-      if (!inlineData?.data) return { blob: null, reason: 'empty_audio' };
-
-      const rawBytes = base64ToUint8Array(inlineData.data);
-      if (!rawBytes || rawBytes.byteLength === 0) return { blob: null, reason: 'empty_audio' };
-
-      const mime = String(inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000').toLowerCase();
-      if (mime.includes('wav') || mime.includes('mpeg') || mime.includes('mp3') || mime.includes('ogg')) {
-        return { blob: new Blob([rawBytes], { type: mime }), reason: null };
-      }
-
-      const rateMatch = mime.match(/rate=(\d+)/);
-      const sampleRate = rateMatch ? Math.max(8000, Math.min(96000, Number(rateMatch[1]) || 24000)) : 24000;
-      return { blob: pcm16ToWavBlob(rawBytes, sampleRate, 1, 16), reason: null };
-    } catch {
-      return { blob: null, reason: timedOut ? 'timeout' : 'network_error' };
-    } finally {
-      clearTimeout(timeoutId);
-      if (this._geminiTtsAbort === controller) {
-        this._geminiTtsAbort = null;
-      }
+  _ensureRecognitionStoppedBeforeTts() {
+    if (!this.recognition || !this.isListening) {
+      return Promise.resolve();
     }
-  }
-
-  async _playAudioBlob(blob, volume, seq, estTextLen) {
-    if (!this.ttsAudio || !blob || seq !== this._speakSeq) return false;
-    const audio = this.ttsAudio;
-    this._revokeTtsBlobUrl();
-    const blobUrl = URL.createObjectURL(blob);
-    this._ttsBlobUrl = blobUrl;
-
     return new Promise(resolve => {
-      let started = false;
-      let cleaned = false;
-
-      const cleanupHandlers = () => {
-        audio.onplaying = null;
-        audio.onended = null;
-        audio.onerror = null;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
       };
-
-      const doneSuccess = () => {
-        if (cleaned) return;
-        cleaned = true;
-        cleanupHandlers();
-        clearTimeout(this._safetyTimer);
-        this._revokeTtsBlobUrl();
-        if (seq === this._speakSeq) {
-          this._setTalking(false);
-          this._scheduleHandsFreeRestart();
+      const timer = setTimeout(finish, 150);
+      this._recognitionEndResolvers.push(finish);
+      try {
+        if (typeof this.recognition.abort === 'function') {
+          this.recognition.abort();
+        } else {
+          this.recognition.stop();
         }
-      };
-
-      const failPlay = () => {
-        if (cleaned) return;
-        cleaned = true;
-        cleanupHandlers();
-        clearTimeout(this._safetyTimer);
-        this._revokeTtsBlobUrl();
-        if (seq === this._speakSeq) {
-          this._setTalking(false);
-        }
-        resolve(false);
-      };
-
-      audio.onplaying = () => {
-        if (seq !== this._speakSeq) {
-          audio.pause();
-          return;
-        }
-        started = true;
-        this._setTalking(true);
-        resolve(true);
-      };
-
-      audio.onended = doneSuccess;
-      audio.onerror = () => {
-        if (started) doneSuccess();
-        else failPlay();
-      };
-
-      this._activateMediaAudioSession();
-      audio.muted = false;
-      audio.volume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1.0));
-      audio.src = blobUrl;
-
-      const estMs = Math.max(2600, Math.min(25000, estTextLen * 230 + 2200));
-      this._safetyTimer = setTimeout(() => {
-        if (seq === this._speakSeq && this.isSpeaking && audio.paused) {
-          doneSuccess();
-        }
-      }, estMs);
-
-      const p = audio.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          if (!started && seq === this._speakSeq && !cleaned) {
-            started = true;
-            this._setTalking(true);
-            resolve(true);
-          }
-        }).catch(() => failPlay());
+      } catch {
+        finish();
       }
     });
   }
 
-  _playWebSpeech(cleanText, voiceProfile = {}, preferredNames = [], seq) {
+  _playWebSpeech(cleanText, voiceProfile = {}, preferredNames = [], seq, retried = false) {
     if (seq !== this._speakSeq) return;
     if (!('speechSynthesis' in window)) {
-      this._scheduleHandsFreeRestart();
+      this._drainQueueOrRestartHandsFree(seq);
       return;
     }
 
     try {
+      clearTimeout(this._ttsStartWatchdog);
       // iOS 무음·진동 스위치 우회: speechSynthesis 발화 직전 미디어 오디오 세션 활성화
       this._activateMediaAudioSession();
       this._pulseSilentWavChannel();
@@ -801,31 +668,57 @@ export class VoiceManager {
         u.volume = Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0;
       }
 
+      let started = false;
+      let finished = false;
       const finish = () => {
+        if (finished) return;
+        finished = true;
         clearTimeout(this._safetyTimer);
+        clearTimeout(this._ttsStartWatchdog);
         if (seq !== this._speakSeq) return;
         this._setTalking(false);
-        this._scheduleHandsFreeRestart();
+        this._drainQueueOrRestartHandsFree(seq);
       };
 
       u.onstart = () => {
         if (seq !== this._speakSeq) return;
+        started = true;
+        clearTimeout(this._ttsStartWatchdog);
         this._setTalking(true);
       };
       u.onend = finish;
       u.onerror = finish;
 
-      // 일부 브라우저에서 onstart가 지연되거나 누락되는 경우 즉시 립싱크 보정
+      // 일부 브라우저에서 onstart가 지연되는 경우 즉시 립싱크 보정
       this._setTalking(true);
 
+      // WebKit TTS 큐 정지 워치독: 600ms 내 onstart 미발생 시 cancel -> resume -> 미디어 세션 재활성화 후 1회 재시도
+      if (!retried) {
+        this._ttsStartWatchdog = setTimeout(() => {
+          if (seq !== this._speakSeq || started || finished) return;
+          try {
+            window.speechSynthesis.cancel();
+            if (typeof window.speechSynthesis.resume === 'function') {
+              window.speechSynthesis.resume();
+            }
+          } catch {}
+          this._activateMediaAudioSession();
+          this._pulseSilentWavChannel();
+          this._playWebSpeech(cleanText, voiceProfile, preferredNames, seq, true);
+        }, 600);
+      }
+
       // 안전 타임아웃 (onend 누락 시 립싱크가 영구히 열려있는 버그 방지)
-      const estMs = Math.max(2400, Math.min(22000, cleanText.length * 230 / Math.max(0.5, u.rate) + 1800));
+      const estMs = Math.max(2600, Math.min(24000, cleanText.length * 230 / Math.max(0.5, u.rate) + 1800));
       this._safetyTimer = setTimeout(() => {
         if (seq === this._speakSeq && this.isSpeaking && !window.speechSynthesis.speaking) {
           finish();
         }
       }, estMs);
 
+      if (typeof window.speechSynthesis.resume === 'function') {
+        try { window.speechSynthesis.resume(); } catch {}
+      }
       window.speechSynthesis.speak(u);
     } catch {
       if (seq === this._speakSeq) {
@@ -834,70 +727,58 @@ export class VoiceManager {
     }
   }
 
+  _drainQueueOrRestartHandsFree(seq) {
+    if (seq !== this._speakSeq) return;
+    if (this._queuedSpeech) {
+      const next = this._queuedSpeech;
+      this._queuedSpeech = null;
+      this.speak(next.text, next.voiceProfile, next.preferredNames);
+      return;
+    }
+    // TTS 종료 후 300ms 뒤에 handsFree 음성 인식 재개 (발화/녹음 겹침 완전 차단)
+    this._scheduleHandsFreeRestart(300);
+  }
+
   /**
-   * 2단계 하이브리드 한국어 TTS 발화 + 실시간 립싱크 구동
-   * - 1순위: Gemini 2.5 Flash TTS (Kore / Aoede, API 키 미입력·429(60초 쿨다운)·오류 시 무음 즉시 폴백)
-   * - 2순위: 한국어 내장 Web Speech API (iOS 유나(프리미엄) / PC·Android 한국어 음성)
+   * 한국어 내장 TTS 발화 + 실시간 립싱크 구동
+   * - STT 녹음 세션 선종료(150ms/onend) + WebKit 600ms 워치독 재시도 + 대기 멘트 큐잉 지원
    */
-  async speak(text, voiceProfile = {}, preferredNames = []) {
+  async speak(text, voiceProfile = {}, preferredNames = [], { queueAfterCurrent = false } = {}) {
+    const cleanText = this._sanitizeTtsText(text);
+    if (!cleanText) return { ok: false, engine: 'none', voiceLabel: '' };
+
+    if (!this.ttsEnabled) {
+      this._scheduleHandsFreeRestart(300);
+      return { ok: false, engine: 'disabled', voiceLabel: '' };
+    }
+
+    // 선행 대기 멘트가 아직 발화 중이고 queueAfterCurrent가 true면 자연스럽게 이어서 발화
+    if (queueAfterCurrent && this.isSpeaking) {
+      this._queuedSpeech = { text: cleanText, voiceProfile, preferredNames };
+      return { ok: true, engine: 'queued', voiceLabel: '' };
+    }
+
+    this._queuedSpeech = null;
     const seq = ++this._speakSeq;
     this._stopActiveAudioOnly();
     clearTimeout(this._handsFreeTimer);
 
-    const cleanText = this._sanitizeTtsText(text);
-    if (!cleanText) return { ok: false, engine: 'none', voiceLabel: '', fallbackReason: 'empty' };
+    // 마이크 녹음 세션과 오디오 세션 충돌 방지: SpeechRecognition 먼저 종료 대기
+    await this._ensureRecognitionStoppedBeforeTts();
+    if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '' };
 
-    if (!this.ttsEnabled) {
-      this._scheduleHandsFreeRestart();
-      return { ok: false, engine: 'disabled', voiceLabel: '', fallbackReason: 'disabled' };
-    }
-
-    const selectedVoiceKey = String(voiceProfile?.voiceName || '').trim();
-    const isSystemExplicit =
-      selectedVoiceKey === 'system:auto' ||
-      (selectedVoiceKey && !selectedVoiceKey.startsWith('gemini-tts:') && selectedVoiceKey !== '__neural__');
-
-    let fallbackReason = null;
-
-    if (!isSystemExplicit && this.ttsAudio) {
-      const apiKey = String(voiceProfile?.apiKey ?? this.getApiKey() ?? '').trim();
-      const geminiVoice = selectedVoiceKey === 'gemini-tts:Aoede' ? 'Aoede' : 'Kore';
-      const synth = await this._synthesizeGeminiTtsBlob(cleanText, geminiVoice, apiKey, seq);
-      if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '', fallbackReason: 'aborted' };
-
-      if (synth?.blob) {
-        const played = await this._playAudioBlob(
-          synth.blob,
-          Number.isFinite(voiceProfile.volume) ? voiceProfile.volume : 1.0,
-          seq,
-          cleanText.length
-        );
-        if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '', fallbackReason: 'aborted' };
-        if (played) {
-          return { ok: true, engine: 'gemini-tts', voiceLabel: `Gemini 2.5 TTS (${geminiVoice})`, fallbackReason: null };
-        }
-        fallbackReason = 'audio_play_blocked';
-      } else {
-        fallbackReason = synth?.reason || 'unknown';
-      }
-    }
-
-    if (seq !== this._speakSeq) return { ok: false, engine: 'aborted', voiceLabel: '', fallbackReason: 'aborted' };
-    this._playWebSpeech(cleanText, voiceProfile, preferredNames, seq);
+    this._playWebSpeech(cleanText, voiceProfile, preferredNames, seq, false);
     const resolved = this.resolveVoice(voiceProfile, preferredNames);
-    const label = this._isIOSDevice() && (!isSystemExplicit || selectedVoiceKey === 'system:auto')
+    const label = this._isIOSDevice()
       ? 'iOS 시스템 한국어(유나)'
       : (resolved?.name || '기기 내장 한국어');
-    return { ok: true, engine: 'webspeech', voiceLabel: label, fallbackReason };
+    return { ok: true, engine: 'webspeech', voiceLabel: label };
   }
 
   _stopActiveAudioOnly() {
     clearTimeout(this._safetyTimer);
+    clearTimeout(this._ttsStartWatchdog);
     clearTimeout(this._silentChannelTimer);
-    if (this._geminiTtsAbort) {
-      try { this._geminiTtsAbort.abort(); } catch {}
-      this._geminiTtsAbort = null;
-    }
     if (this.ttsAudio) {
       this.ttsAudio.onplaying = null;
       this.ttsAudio.onended = null;
@@ -907,7 +788,6 @@ export class VoiceManager {
         this.ttsAudio.currentTime = 0;
       } catch {}
     }
-    this._revokeTtsBlobUrl();
     try {
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -920,6 +800,7 @@ export class VoiceManager {
 
   stopSpeaking() {
     this._speakSeq++;
+    this._queuedSpeech = null;
     clearTimeout(this._handsFreeTimer);
     this._stopActiveAudioOnly();
   }
@@ -978,21 +859,21 @@ export class VoiceManager {
     }
   }
 
-  _scheduleHandsFreeRestart() {
-    // 부팅 시 자동 개시 및 마이크 불가 시 반복 재시도 차단 (사용자가 직접 음성을 개시한 세션에서만 작동)
-    if (!this.handsFree || !this._userInitiatedVoice || this._micUnavailable || !this.recognition || this.isListening) {
+  _scheduleHandsFreeRestart(delayMs = 300) {
+    // 핸즈프리 활성화 및 마이크 가용 시 TTS 종료 후 300ms 뒤 조용히 음성 인식 재개
+    if (!this.handsFree || !this.micEnabled || !this._userInitiatedVoice || this._micUnavailable || !this.recognition || this.isListening) {
       return;
     }
     clearTimeout(this._handsFreeTimer);
     this._handsFreeTimer = setTimeout(() => {
-      if (this.handsFree && this._userInitiatedVoice && !this._micUnavailable && !this.isSpeaking && !this.isListening) {
+      if (this.handsFree && this.micEnabled && this._userInitiatedVoice && !this._micUnavailable && !this.isSpeaking && !this.isListening) {
         try {
           this.recognition.start();
         } catch {
           // 무시하고 standby 유지
         }
       }
-    }, 650);
+    }, delayMs);
   }
 
   /**

@@ -34,7 +34,8 @@ function createDefaultState() {
     model: APP_CONSTANTS.DEFAULT_MODEL,
     activeCharacterId: defaultCharId,
     ttsEnabled: true,
-    handsFree: false,
+    handsFree: true,
+    micEnabled: true,
     bloomEnabled: false,
     mood: 'day',
     bgmVolume: 0,
@@ -86,6 +87,10 @@ class StorageManager {
           preferences: Array.isArray(parsed.memory?.preferences) ? parsed.memory.preferences : []
         }
       };
+
+      // 핸즈프리·마이크 기본값 활성화 (사용자가 명시적으로 false를 저장한 경우만 유지)
+      merged.handsFree = typeof parsed.handsFree === 'boolean' ? parsed.handsFree : true;
+      merged.micEnabled = typeof parsed.micEnabled === 'boolean' ? parsed.micEnabled : true;
 
       // API 키는 오직 사용자가 옵션 모달에 입력한 값만 유지 (하드코딩 자동 주입 금지)
       merged.apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';

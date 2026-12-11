@@ -6,7 +6,6 @@
 
 import {
   APP_CONSTANTS,
-  GEMINI_TTS_CONFIG,
   OUTFIT_LIST,
   PERSONALITY_PRESETS,
   TOUCH_PART_META,
@@ -22,9 +21,9 @@ import { pickTouchDialogue, pickInteractionReaction, pickHeadPetDialogue, EVENT_
 import { storage } from './storage.js';
 import { memory } from './memory.js';
 import { Scene3D } from './scene3d.js';
-import { CharacterController } from './character.js';
+import { CharacterController, pickContextGestureFromText } from './character.js';
 import { VoiceManager, VoiceOrbRenderer } from './voice.js';
-import { GeminiAIClient } from './ai.js';
+import { GeminiAIClient, needsRealtimeSearch, pickSearchFillerLine } from './ai.js';
 import { generateBriefing, PomodoroTimer, MiniGameEngine, routeAssistantCommand } from './tools.js';
 
 // ================= DOM 헬퍼 =================
@@ -77,6 +76,9 @@ class SeheeApp {
       const safeDt = Math.min(Math.max(Number.isFinite(dt) ? dt : 0, 0), 0.05);
       this.character.update(safeDt, t);
     });
+
+    // 마이크 권한이 이미 허용된 경우 자동 음성 인식 개시 (차단 시 첫 터치에서 자동 개시)
+    this.voice.tryAutoStartMicrophone({ micEnabled: this.state.micEnabled !== false });
   }
 
   _initCore() {
@@ -111,8 +113,16 @@ class SeheeApp {
         $('voice-interim-text').textContent = interim || '듣고 있어요...';
         if (listening) {
           this._setOrbState('listening');
-        } else if (!this.aiBusy && !this.voice.isSpeaking) {
-          this._setOrbState('standby');
+          if (!this.character.isLowPose() && !this.character.activeMotion) {
+            this.character.setGesture('listening', { duration: 6.0, loop: true });
+          }
+        } else {
+          if (this.character.activeGesture === 'listening') {
+            this.character.clearGesture();
+          }
+          if (!this.aiBusy && !this.voice.isSpeaking) {
+            this._setOrbState('standby');
+          }
         }
       },
       onTranscript: text => {
@@ -134,8 +144,7 @@ class SeheeApp {
       },
       onVoicesLoaded: () => {
         this._populateVoiceSelect();
-      },
-      getApiKey: () => (storage.getState().apiKey || '').trim()
+      }
     });
 
     this.miniGame = new MiniGameEngine();
@@ -169,6 +178,7 @@ class SeheeApp {
     let armed = false;
     const unlockOnce = () => {
       this.voice.unlockAudio(true);
+      this.voice.tryStartPendingAutoMic();
       disarm();
     };
     const arm = () => {
@@ -592,9 +602,15 @@ class SeheeApp {
       // localStorage 접근 예외 무시
     }
 
+    // 과거 Gemini TTS / Edge Neural 저장값은 오류 없이 기본 한국어 내장 음성으로 자동 마이그레이션
+    const curVoiceName = String(this.charState?.voice?.voiceName || '');
+    if (curVoiceName.startsWith('gemini-tts:') || curVoiceName === '__neural__' || curVoiceName === 'system:auto') {
+      this.charState = storage.updateCharacterState({ voice: { voiceName: '' } });
+    }
+
     // 음성 설정 복원
     this.voice.setTtsEnabled(this.state.ttsEnabled);
-    this.voice.setHandsFree(this.state.handsFree);
+    this.voice.setHandsFree(this.state.handsFree !== false);
     this.voice.setBgmVolume(this.state.bgmVolume);
 
     // 상태 표시 동기화
@@ -1049,7 +1065,7 @@ class SeheeApp {
     });
 
     $('btn-voice-test').addEventListener('click', async () => {
-      // iOS Safari 비동기 Audio 재생을 위해 테스트 클릭 제스처에서 강제 오디오 세션 프라이밍
+      // iOS Safari 비동기 오디오 재생을 위해 테스트 클릭 제스처에서 강제 오디오 세션 프라이밍
       this.voice.unlockAudio(true);
       const selectedVoiceName = $('opt-voice-select')?.value ?? this.charState.voice.voiceName;
       if (selectedVoiceName !== this.charState.voice.voiceName) {
@@ -1062,19 +1078,8 @@ class SeheeApp {
         { ...this.charState.voice, voiceName: selectedVoiceName, lang: this.activeChar.voice.lang },
         this.activeChar.voice.preferredNames
       );
-      if (res?.engine === 'gemini-tts') {
-        this.showToast(`🔊 ${res.voiceLabel} 재생 중`);
-      } else if (res?.engine === 'webspeech' && res.fallbackReason) {
-        const reasonMap = {
-          no_key: 'API 키 미입력',
-          quota_429: '429 한도 초과(60초 쿨다운)',
-          cooldown_429: '429 쿨다운 중',
-          timeout: '응답 시간 초과',
-          offline: '오프라인',
-          audio_play_blocked: '브라우저 오디오 재생 차단'
-        };
-        const reasonText = reasonMap[res.fallbackReason] || res.fallbackReason;
-        this.showToast(`🔊 기본 내장 음성 폴백 (${reasonText})`);
+      if (res?.ok && res.voiceLabel) {
+        this.showToast(`🔊 ${res.voiceLabel} 테스트 재생 중`);
       }
     });
 
@@ -1099,13 +1104,21 @@ class SeheeApp {
       this.voice.setBgmVolume(v);
     });
 
+    // 대화 기억만 수동 초기화
+    $('btn-clear-chat-memory')?.addEventListener('click', () => {
+      const ok = window.confirm('세희와 나눈 지난 대화 기억을 초기화할까요?');
+      if (!ok) return;
+      this.ai.clearPersistentMemory();
+      this.showToast('대화 기억을 초기화했어요.');
+    });
+
     // 데이터 초기화
     $('btn-reset-all').addEventListener('click', () => {
       const ok = window.confirm('API 키, 호감도, 메모, 할 일, 음성 설정을 모두 초기화할까요?');
       if (!ok) return;
       this.pomodoro.stop(true);
       this.miniGame.stopGame();
-      this.ai.clearHistory();
+      this.ai.clearPersistentMemory();
       this.ai.resetCooldown('');
       storage.resetAll();
       this.ai.lightPool = [];
@@ -1143,17 +1156,9 @@ class SeheeApp {
 
     sel.innerHTML = '';
 
-    // 1순위: Gemini 2.5 Flash TTS AI 성우 (Kore / Aoede)
-    GEMINI_TTS_CONFIG.VOICES.forEach(gv => {
-      const opt = document.createElement('option');
-      opt.value = gv.key;
-      opt.textContent = gv.label;
-      sel.appendChild(opt);
-    });
-
-    // 2순위 명시 선택용: 기기 내장 한국어 기본 (iOS 유나 프리미엄 등)
+    // 기본 한국어 내장 음성 (iOS 유나 프리미엄 / 기기 최우선 한국어 음성 자동 연동)
     const sysAutoOpt = document.createElement('option');
-    sysAutoOpt.value = 'system:auto';
+    sysAutoOpt.value = '';
     sysAutoOpt.textContent = '[내장 음성] 기기 기본 한국어 (자동 / 유나)';
     sel.appendChild(sysAutoOpt);
 
@@ -1164,14 +1169,12 @@ class SeheeApp {
       sel.appendChild(opt);
     });
 
-    // 기존 저장값 복원 (빈 값 / 레거시 Edge Neural / 미존재 외국어 voiceURI -> Gemini 2.5 TTS 기본값 대체)
-    if (!savedKey || savedKey === '__neural__') {
-      sel.value = GEMINI_TTS_CONFIG.DEFAULT_VOICE_KEY;
-    } else if (savedKey === 'system:auto' || GEMINI_TTS_CONFIG.VOICES.some(gv => gv.key === savedKey)) {
-      sel.value = savedKey;
+    // 저장된 값이 한국어 목록에 존재할 때만 선택 (과거 gemini-tts:* / 외국어 voiceURI는 오류 없이 기본값 대체)
+    if (!savedKey || savedKey.startsWith('gemini-tts:') || savedKey === '__neural__' || savedKey === 'system:auto') {
+      sel.value = '';
     } else {
       const matched = voices.find(v => v.name === savedKey || v.voiceURI === savedKey);
-      sel.value = matched ? matched.name : GEMINI_TTS_CONFIG.DEFAULT_VOICE_KEY;
+      sel.value = matched ? matched.name : '';
     }
   }
 
@@ -1691,7 +1694,7 @@ class SeheeApp {
     }, APP_CONSTANTS.SUBTITLE_FADE_MS);
   }
 
-  speakAndShow(text) {
+  speakAndShow(text, speakOpts = {}) {
     // 실제 TTS 발화 시 수동 립싱크 테스트 모드는 자동 해제하여 종료 시 입술이 정확히 닫히도록 동기화
     if (this.manualLipsyncTest) {
       this.manualLipsyncTest = false;
@@ -1705,7 +1708,8 @@ class SeheeApp {
     this.voice.speak(
       text,
       { ...this.charState.voice, lang: this.activeChar.voice.lang },
-      this.activeChar.voice.preferredNames
+      this.activeChar.voice.preferredNames,
+      speakOpts
     );
   }
 
@@ -1833,9 +1837,19 @@ class SeheeApp {
       return;
     }
 
-    // [2순위 경량 풀 / 3순위 심화 풀] 자동 복잡도 판별 + 모델별 429 자동 순환 + 전체 소진 시 1순위 20종 폴백
+    // [2순위 경량 풀 / 3순위 심화 풀 / 실시간 Google Search Grounding]
     this.aiBusy = true;
     this._setOrbState('thinking');
+
+    const useRealtimeSearch = Boolean(this.state.apiKey && needsRealtimeSearch(text));
+    if (useRealtimeSearch) {
+      // 2단계 검색 호출과 병렬로 '생각/검색 중' 포즈 + 선행 대기 안내 멘트 즉시 발화
+      if (!this.character.isLowPose() && !this.character.activeMotion) {
+        this.character.setGesture('thinking_search', { duration: 9.0, loop: true });
+        this.setExprAndSync('neutral');
+      }
+      this.speakAndShow(pickSearchFillerLine());
+    }
 
     try {
       const result = await this.ai.sendMessage({
@@ -1844,15 +1858,30 @@ class SeheeApp {
         model: this.state.model,
         character: this.activeChar,
         personality: this.charState.personality,
-        memoryContext: memory.buildPromptContext()
+        memoryContext: memory.buildPromptContext(),
+        enableGoogleSearch: useRealtimeSearch
       });
+
+      if (this.character.activeGesture === 'thinking_search') {
+        this.character.clearGesture();
+      }
 
       if (!result.isFallback) {
         const affSource = result.tier === 3 ? 'chat_deep' : 'chat_light';
         this.addAffection(affSource, { text });
       }
-      this.performResponse(result.text, result.pose, result.expr, result.motion || null);
+
+      if (!result.motion && (!result.pose || result.pose === 'idle') && !this.character.isLowPose()) {
+        const ctxGesture = pickContextGestureFromText(result.text, result.expr);
+        this.character.setGesture(ctxGesture, { duration: 3.4, loop: false });
+      }
+
+      this._applyVisualAction(result.pose, result.expr, result.motion || null);
+      this.speakAndShow(result.text, { queueAfterCurrent: useRealtimeSearch });
     } finally {
+      if (this.character.activeGesture === 'thinking_search') {
+        this.character.clearGesture();
+      }
       this.aiBusy = false;
       if (!this.voice.isSpeaking && !this.voice.isListening) {
         this._setOrbState('standby');
