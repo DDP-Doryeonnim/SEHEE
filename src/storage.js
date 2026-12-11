@@ -93,28 +93,45 @@ class StorageManager {
       // 핸즈프리·마이크 기본값 활성화 (사용자가 명시적으로 false를 저장한 경우만 유지)
       merged.handsFree = typeof parsed.handsFree === 'boolean' ? parsed.handsFree : true;
       merged.micEnabled = typeof parsed.micEnabled === 'boolean' ? parsed.micEnabled : true;
+      merged.ttsEnabled = typeof parsed.ttsEnabled === 'boolean' ? parsed.ttsEnabled : true;
+      merged.bloomEnabled = Boolean(parsed.bloomEnabled);
+      merged.bgmVolume = Number.isFinite(Number(parsed.bgmVolume))
+        ? Math.max(0, Math.min(1, Number(parsed.bgmVolume)))
+        : 0;
 
       // API 키는 오직 사용자가 옵션 모달에 입력한 값만 유지 (하드코딩 자동 주입 금지)
       merged.apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
       merged.tavilyApiKey = typeof parsed.tavilyApiKey === 'string' ? parsed.tavilyApiKey.trim() : APP_CONSTANTS.DEFAULT_TAVILY_KEY;
-      merged.searchWorkerUrl = (typeof parsed.searchWorkerUrl === 'string' && parsed.searchWorkerUrl.trim())
-        ? parsed.searchWorkerUrl.trim()
+      const rawWorkerUrl = typeof parsed.searchWorkerUrl === 'string' ? parsed.searchWorkerUrl.trim() : '';
+      merged.searchWorkerUrl = /^https?:\/\//i.test(rawWorkerUrl)
+        ? rawWorkerUrl
         : APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL;
       merged.model = (typeof parsed.model === 'string' && parsed.model.trim())
         ? parsed.model.trim()
         : APP_CONSTANTS.DEFAULT_MODEL;
 
-      // 활성 캐릭터 슬롯 무결성 보정
+      // 활성 캐릭터 슬롯 무결성 보정 (NaN/비정상 수치 방어)
       const cid = merged.activeCharacterId || APP_CONSTANTS.DEFAULT_CHARACTER_ID;
       merged.activeCharacterId = cid;
       if (!merged.characters[cid]) {
         merged.characters[cid] = createDefaultCharacterState(cid);
       } else {
         const def = createDefaultCharacterState(cid);
+        const rawChar = merged.characters[cid] || {};
+        const rawVoice = rawChar.voice || {};
+        const clampNum = (v, lo, hi, fb) => (Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : fb);
         merged.characters[cid] = {
           ...def,
-          ...merged.characters[cid],
-          voice: { ...def.voice, ...(merged.characters[cid].voice || {}) }
+          ...rawChar,
+          affection: clampNum(rawChar.affection, 0, 1000000, 0),
+          voice: {
+            ...def.voice,
+            ...rawVoice,
+            voiceName: typeof rawVoice.voiceName === 'string' ? rawVoice.voiceName : '',
+            pitch: clampNum(rawVoice.pitch, 0.5, 2.0, def.voice.pitch),
+            rate: clampNum(rawVoice.rate, 0.5, 2.0, def.voice.rate),
+            volume: clampNum(rawVoice.volume, 0, 1.0, def.voice.volume)
+          }
         };
       }
 

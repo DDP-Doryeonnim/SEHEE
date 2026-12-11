@@ -1030,11 +1030,16 @@ class SeheeApp {
     const saveSearchConfig = (silent = false) => {
       const tavilyApiKey = (tavilyInput?.value || '').trim();
       const rawWorker = (workerInput?.value || '').trim();
-      const searchWorkerUrl = rawWorker || APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL;
-      if (workerInput && !rawWorker) workerInput.value = searchWorkerUrl;
+      const isValidWorker = /^https?:\/\//i.test(rawWorker);
+      const searchWorkerUrl = isValidWorker ? rawWorker : APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL;
+      if (workerInput && !isValidWorker) workerInput.value = searchWorkerUrl;
       storage.update({ tavilyApiKey, searchWorkerUrl });
       this.state = storage.getState();
       if (!silent) {
+        if (rawWorker && !isValidWorker) {
+          setSearchMsg('URL 형식이 올바르지 않아 기본 Cloudflare 프록시 URL로 복원 저장했습니다.', false);
+          return;
+        }
         setSearchMsg(
           tavilyApiKey
             ? 'Tavily 1순위 키와 Cloudflare 2순위 URL이 저장되었습니다.'
@@ -1163,6 +1168,7 @@ class SeheeApp {
     $('btn-reset-all').addEventListener('click', () => {
       const ok = window.confirm('API 키, 호감도, 메모, 할 일, 음성 설정을 모두 초기화할까요?');
       if (!ok) return;
+      this.voice.stopSpeaking();
       this.pomodoro.stop(true);
       this.miniGame.stopGame();
       this.ai.clearPersistentMemory();
@@ -1992,6 +1998,7 @@ class SeheeApp {
     }
 
     this.aiBusy = true;
+    this.voice.setSuppressHandsFree(true);
     this._setOrbState('thinking');
 
     try {
@@ -2020,6 +2027,7 @@ class SeheeApp {
       }
     } finally {
       this.aiBusy = false;
+      this.voice.setSuppressHandsFree(false);
       if (!this.voice.isSpeaking && !this.voice.isListening) {
         this._setOrbState('standby');
       }

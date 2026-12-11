@@ -99,13 +99,30 @@ export class VoiceOrbRenderer {
 
   _startLoop() {
     const draw = now => {
-      this._rafId = requestAnimationFrame(draw);
+      this._rafId = null;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const t = (now - this._startMs) * 0.001;
       const targetEnergy = this._sampleEnergy(t);
       this._smoothLevel += (targetEnergy - this._smoothLevel) * 0.14;
       this._renderFrame(t, this._smoothLevel);
+      this._rafId = requestAnimationFrame(draw);
     };
-    this._rafId = requestAnimationFrame(draw);
+    this._drawTick = draw;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (this._rafId != null) {
+            cancelAnimationFrame(this._rafId);
+            this._rafId = null;
+          }
+        } else if (this._rafId == null) {
+          this._rafId = requestAnimationFrame(this._drawTick);
+        }
+      });
+    }
+    if (typeof document === 'undefined' || !document.hidden) {
+      this._rafId = requestAnimationFrame(draw);
+    }
   }
 
   _renderFrame(t, energy) {
@@ -244,6 +261,7 @@ export class VoiceManager {
     this._searchSoundActive = false;
     this._searchSoundTimer = null;
     this._searchSoundCleanupTimer = null;
+    this._pendingSoundCleanup = null;
     this._searchSoundMasterGain = null;
     this._searchSoundNodes = new Set();
     this._searchSoundStep = 0;
@@ -284,6 +302,10 @@ export class VoiceManager {
   }
 
   _initSTT() {
+    if (typeof window === 'undefined') {
+      this.recognition = null;
+      return;
+    }
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       this.recognition = null;
@@ -376,7 +398,7 @@ export class VoiceManager {
     }
 
     try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const AudioCtx = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
       if (AudioCtx) {
         if (!this._sessionAudioCtx || this._sessionAudioCtx.state === 'closed') {
           this._sessionAudioCtx = new AudioCtx();
@@ -763,6 +785,11 @@ export class VoiceManager {
       }
 
       clearTimeout(this._searchSoundCleanupTimer);
+      this._searchSoundCleanupTimer = null;
+      if (this._pendingSoundCleanup) {
+        try { this._pendingSoundCleanup(); } catch {}
+        this._pendingSoundCleanup = null;
+      }
       this._searchSoundActive = true;
       this._searchSoundStep = 0;
 
@@ -842,6 +869,9 @@ export class VoiceManager {
     this._searchSoundMasterGain = null;
 
     const cleanupNodes = () => {
+      if (this._pendingSoundCleanup === cleanupNodes) {
+        this._pendingSoundCleanup = null;
+      }
       for (const osc of this._searchSoundNodes) {
         try { osc.stop(); osc.disconnect(); } catch {}
       }
@@ -858,6 +888,7 @@ export class VoiceManager {
         master.gain.cancelScheduledValues(now);
         master.gain.setValueAtTime(curVal, now);
         master.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+        this._pendingSoundCleanup = cleanupNodes;
         this._searchSoundCleanupTimer = setTimeout(cleanupNodes, Math.round(fadeSec * 1000) + 45);
         return;
       } catch {

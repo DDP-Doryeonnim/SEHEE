@@ -24,6 +24,40 @@ const easeInOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 
 const VALID_OUTFIT_IDS = new Set(OUTFIT_LIST.map(o => o.id));
 const LOW_POSE_SET = new Set(['sit_chair', 'sit_floor', 'lie_back', 'lie_side']);
 
+// 60fps 렌더 루프 내 불필요한 매 프레임 객체/배열 할당 제거용 정적 테이블
+const VRM_EXPR_PRESETS = {
+  neutral: {},
+  smile: { happy: 0.45, relaxed: 0.25 },
+  happy: { happy: 0.90 },
+  shy: { relaxed: 0.45, happy: 0.25 },
+  surprised: { surprised: 0.90 },
+  wink: { blinkLeft: 1.0, happy: 0.40 },
+  angry: { angry: 0.85 },
+  sleepy: { relaxed: 0.70, blink: 0.55 },
+  bliss: { happy: 0.65, relaxed: 0.55 },
+  flustered: { surprised: 0.35, happy: 0.25, relaxed: 0.35 },
+  ticklish: { happy: 0.80, blinkRight: 0.45 },
+  playful: { happy: 0.65, blinkLeft: 0.55 },
+  pout: { angry: 0.52, sad: 0.22 },
+  affectionate: { happy: 0.58, relaxed: 0.42 },
+  teasing: { happy: 0.50, relaxed: 0.25 },
+  relaxed: { relaxed: 0.75, happy: 0.20 }
+};
+const VRM_VOWEL_KEYS = ['aa', 'ih', 'ou', 'ee', 'oh'];
+const VRM_VOWEL_SET = new Set(VRM_VOWEL_KEYS);
+const VRM_BASE_EXPR_KEYS = [
+  'happy', 'relaxed', 'surprised', 'angry', 'sad',
+  'blink', 'blinkLeft', 'blinkRight',
+  'aa', 'ih', 'ou', 'ee', 'oh'
+];
+const GROUND_CHECK_BONES = [
+  'hips', 'spine',
+  'leftUpperLeg', 'rightUpperLeg',
+  'leftLowerLeg', 'rightLowerLeg',
+  'leftFoot', 'rightFoot',
+  'leftToes', 'rightToes'
+];
+
 function lerpArr3(a, b, alpha) {
   return [
     a[0] + (b[0] - a[0]) * alpha,
@@ -229,6 +263,21 @@ export class CharacterController {
     this._vTmp5 = new THREE.Vector3();
     this._vTmp6 = new THREE.Vector3();
     this._vTmp7 = new THREE.Vector3();
+    // Foot Lock 2-Bone IK 전용 재사용 스크래치 객체 (60fps 힙 할당 0건)
+    this._vIkFootClamped = new THREE.Vector3();
+    this._vIkShinDir = new THREE.Vector3();
+    this._vIkUp = new THREE.Vector3();
+    this._vIkRight = new THREE.Vector3();
+    this._vIkFwd = new THREE.Vector3();
+    this._vIkDown = new THREE.Vector3(0, -1, 0);
+    this._qIkUpperW = new THREE.Quaternion();
+    this._qIkLowerW = new THREE.Quaternion();
+    this._qIkFootW = new THREE.Quaternion();
+    this._qIkUpper = new THREE.Quaternion();
+    this._qIkLower = new THREE.Quaternion();
+    this._qIkFoot = new THREE.Quaternion();
+    this._qFkFoot = new THREE.Quaternion();
+    this._qInvTmp = new THREE.Quaternion();
 
     this.isGlbActive = false;
     this.glbRoot = null;
@@ -2953,26 +3002,7 @@ export class CharacterController {
     // 7) VRM 표정 프리셋 + 쓰담쓰담 눈웃음·실눈·미세 진동·점진적 홍조 + 눈 깜빡임 + 다중 모음 립싱크
     const em = vrm.expressionManager;
     if (em) {
-      const exprPresets = {
-        neutral: {},
-        smile: { happy: 0.45, relaxed: 0.25 },
-        happy: { happy: 0.90 },
-        shy: { relaxed: 0.45, happy: 0.25 },
-        surprised: { surprised: 0.90 },
-        wink: { blinkLeft: 1.0, happy: 0.40 },
-        angry: { angry: 0.85 },
-        sleepy: { relaxed: 0.70, blink: 0.55 },
-        bliss: { happy: 0.65, relaxed: 0.55 },
-        flustered: { surprised: 0.35, happy: 0.25, relaxed: 0.35 },
-        ticklish: { happy: 0.80, blinkRight: 0.45 },
-        playful: { happy: 0.65, blinkLeft: 0.55 },
-        pout: { angry: 0.52, sad: 0.22 },
-        affectionate: { happy: 0.58, relaxed: 0.42 },
-        teasing: { happy: 0.50, relaxed: 0.25 },
-        relaxed: { relaxed: 0.75, happy: 0.20 }
-      };
-
-      const targetMap = { ...(exprPresets[effectiveExpr] || {}) };
+      const targetMap = { ...(VRM_EXPR_PRESETS[effectiveExpr] || {}) };
       const hasExpr = name => {
         try {
           return Boolean(em.getExpression(name));
@@ -3031,7 +3061,6 @@ export class CharacterController {
       }
 
       // TTS 발화 시 다중 모음 블렌드셰이프 (aa, ih, ou, ee, oh) 부드러운 파형 구동
-      const vowelKeys = ['aa', 'ih', 'ou', 'ee', 'oh'];
       if (this.isTalking) {
         const amp = THREE.MathUtils.clamp(this.curOpen * 1.15, 0, 0.88);
         const wAA = Math.max(0, Math.sin(t * 7.2) * 0.5 + 0.5);
@@ -3046,23 +3075,20 @@ export class CharacterController {
         targetMap.ee = (wEE / sum) * amp * 1.20;
         targetMap.oh = (wOH / sum) * amp * 1.35;
       } else {
-        vowelKeys.forEach(vk => {
-          targetMap[vk] = 0;
-        });
+        for (let i = 0; i < VRM_VOWEL_KEYS.length; i++) {
+          targetMap[VRM_VOWEL_KEYS[i]] = 0;
+        }
       }
 
-      const managedKeys = [
-        'happy', 'relaxed', 'surprised', 'angry', 'sad',
-        'blink', 'blinkLeft', 'blinkRight',
-        'aa', 'ih', 'ou', 'ee', 'oh',
-        ...this.vrmBlushExprNames
-      ];
-      for (const key of managedKeys) {
+      const fastSpeed = 1 - Math.exp(-18.0 * dt);
+      const managedKeys = this.vrmBlushExprNames.length > 0
+        ? VRM_BASE_EXPR_KEYS.concat(this.vrmBlushExprNames)
+        : VRM_BASE_EXPR_KEYS;
+      for (let i = 0; i < managedKeys.length; i++) {
+        const key = managedKeys[i];
         const goal = THREE.MathUtils.clamp(targetMap[key] || 0, 0, 1);
         const prev = this.vrmExprWeights[key] || 0;
-        const speed = vowelKeys.includes(key) || key.startsWith('blink')
-          ? (1 - Math.exp(-18.0 * dt))
-          : kExpr;
+        const speed = (VRM_VOWEL_SET.has(key) || key.startsWith('blink')) ? fastSpeed : kExpr;
         const next = damp(prev, goal, speed);
         this.vrmExprWeights[key] = next;
         try {
@@ -3098,19 +3124,13 @@ export class CharacterController {
     vrm.update(safeDt);
 
     // 10) 저자세 다리·발 바닥 파묻힘 방지 (minWorldY >= 0.025m 클램프, 비진동 기준점 계산)
-    vrm.scene.updateMatrixWorld(true);
     const inLowPose = this.isLowPose() || this.currentPose === 'sit_chair';
     let targetLiftY = 0;
     if (inLowPose) {
-      const groundCheckBones = [
-        'hips', 'spine',
-        'leftUpperLeg', 'rightUpperLeg',
-        'leftLowerLeg', 'rightLowerLeg',
-        'leftFoot', 'rightFoot',
-        'leftToes', 'rightToes'
-      ];
+      vrm.scene.updateMatrixWorld(true);
       let minWorldY = Infinity;
-      for (const boneKey of groundCheckBones) {
+      for (let i = 0; i < GROUND_CHECK_BONES.length; i++) {
+        const boneKey = GROUND_CHECK_BONES[i];
         const boneNode = b[boneKey] || vrm.humanoid?.getRawBoneNode(boneKey);
         if (!boneNode) continue;
         boneNode.getWorldPosition(this._vTmp1);
@@ -3123,6 +3143,7 @@ export class CharacterController {
         targetLiftY = Math.max(0, 0.025 - unliftedMinY);
       }
     }
+    const prevLiftY = this.vrmGroundLiftY;
     const kLift = targetLiftY > this.vrmGroundLiftY
       ? (1 - Math.exp(-16.0 * dt))
       : (1 - Math.exp(-8.0 * dt));
@@ -3130,8 +3151,11 @@ export class CharacterController {
     if (Math.abs(this.vrmGroundLiftY) < 0.0002 && targetLiftY === 0) {
       this.vrmGroundLiftY = 0;
     }
-    vrm.scene.position.y = this.vrmBaseGroundY + this.vrmGroundLiftY;
-    vrm.scene.updateMatrixWorld(true);
+    const desiredY = this.vrmBaseGroundY + this.vrmGroundLiftY;
+    if (Math.abs(vrm.scene.position.y - desiredY) > 1e-5 || prevLiftY !== this.vrmGroundLiftY) {
+      vrm.scene.position.y = desiredY;
+      vrm.scene.updateMatrixWorld(true);
+    }
   }
 
   /**
@@ -3181,37 +3205,33 @@ export class CharacterController {
         bendNorm.normalize();
       }
 
-      // 허벅지 & 정강이 목표 월드 방향
+      // 허벅지 & 정강이 목표 월드 방향 (사전 할당 스크래치 벡터 재사용 — 힙 할당 0건)
       const thighDir = this._vTmp4.copy(dir).multiplyScalar(Math.cos(alpha)).addScaledVector(bendNorm, Math.sin(alpha)).normalize();
       const pKnee = this._vTmp5.copy(pHip).addScaledVector(thighDir, L1);
-      const pFootClamped = new THREE.Vector3().copy(pHip).addScaledVector(dir, d);
-      const shinDir = new THREE.Vector3().copy(pFootClamped).sub(pKnee).normalize();
+      const pFootClamped = this._vIkFootClamped.copy(pHip).addScaledVector(dir, d);
+      const shinDir = this._vIkShinDir.copy(pFootClamped).sub(pKnee).normalize();
 
       const buildBoneWorldQuat = (downVec, outQuat) => {
-        const upAxis = new THREE.Vector3().copy(downVec).negate().normalize();
-        const rightAxis = new THREE.Vector3().crossVectors(upAxis, fwdWorld);
+        const upAxis = this._vIkUp.copy(downVec).negate().normalize();
+        const rightAxis = this._vIkRight.crossVectors(upAxis, fwdWorld);
         if (rightAxis.lengthSq() < 1e-6) {
           rightAxis.set(s, 0, 0);
         } else {
           rightAxis.normalize();
         }
-        const fwdAxis = new THREE.Vector3().crossVectors(rightAxis, upAxis).normalize();
+        const fwdAxis = this._vIkFwd.crossVectors(rightAxis, upAxis).normalize();
         this._mTmp1.makeBasis(rightAxis, upAxis, fwdAxis);
         outQuat.setFromRotationMatrix(this._mTmp1);
         return outQuat;
       };
 
-      const qUpperWorld = new THREE.Quaternion();
-      const qLowerWorld = new THREE.Quaternion();
-      const qFootWorld = new THREE.Quaternion();
+      const qUpperWorld = buildBoneWorldQuat(thighDir, this._qIkUpperW);
+      const qLowerWorld = buildBoneWorldQuat(shinDir, this._qIkLowerW);
+      const qFootWorld = buildBoneWorldQuat(this._vIkDown, this._qIkFootW);
 
-      buildBoneWorldQuat(thighDir, qUpperWorld);
-      buildBoneWorldQuat(shinDir, qLowerWorld);
-      buildBoneWorldQuat(new THREE.Vector3(0, -1, 0), qFootWorld);
-
-      const qIkUpper = qHipsInv.clone().multiply(qUpperWorld);
-      const qIkLower = qUpperWorld.clone().invert().multiply(qLowerWorld);
-      const qIkFoot = qLowerWorld.clone().invert().multiply(qFootWorld);
+      const qIkUpper = this._qIkUpper.copy(qHipsInv).multiply(qUpperWorld);
+      const qIkLower = this._qIkLower.copy(this._qInvTmp.copy(qUpperWorld).invert()).multiply(qLowerWorld);
+      const qIkFoot = this._qIkFoot.copy(this._qInvTmp.copy(qLowerWorld).invert()).multiply(qFootWorld);
 
       const isValidQuat = q =>
         Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z) && Number.isFinite(q.w);
@@ -3219,7 +3239,7 @@ export class CharacterController {
       if (isValidQuat(qIkUpper) && isValidQuat(qIkLower) && isValidQuat(qIkFoot)) {
         upperBone.quaternion.slerpQuaternions(qFkUpper, qIkUpper, w);
         lowerBone.quaternion.slerpQuaternions(qFkLower, qIkLower, w);
-        const qFkFoot = footBone.quaternion.clone();
+        const qFkFoot = this._qFkFoot.copy(footBone.quaternion);
         footBone.quaternion.slerpQuaternions(qFkFoot, qIkFoot, w);
       }
     };
