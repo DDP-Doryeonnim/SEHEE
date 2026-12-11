@@ -374,6 +374,24 @@
           <div id="api-test-msg" class="helper-msg"></div>
         </section>
 
+        <!-- 1-2. 2중 실시간 인터넷 검색 설정 (Tavily 1순위 -> Cloudflare 2순위) -->
+        <section class="opt-section">
+          <div class="section-label">실시간 인터넷 검색 (Tavily 1순위 → Cloudflare 2순위)</div>
+          <label class="field-label" for="opt-tavily-key">Tavily 검색 API 키 (1순위 · 선택)</label>
+          <div class="inline-form">
+            <input id="opt-tavily-key" type="password" placeholder="tvly-... (미입력 시 Cloudflare 2순위 자동 사용)" autocomplete="off" />
+            <button id="btn-toggle-tavily-vis" class="hud-btn" type="button">보기</button>
+            <button id="btn-delete-tavily-key" class="danger-btn" type="button">삭제</button>
+          </div>
+
+          <label class="field-label mt-10" for="opt-search-worker-url">Cloudflare 검색 프록시 URL (2순위 · 자동 폴백)</label>
+          <div class="inline-form">
+            <input id="opt-search-worker-url" type="url" placeholder="https://crimson-bush-c0b7.micro556089.workers.dev" autocomplete="off" />
+            <button id="btn-save-search-cfg" class="primary-btn" type="button">저장</button>
+          </div>
+          <div id="search-cfg-msg" class="helper-msg"></div>
+        </section>
+
         <!-- 2. 캐릭터 & 성격 -->
         <section class="opt-section">
           <div class="section-label">캐릭터 &amp; 페르소나</div>

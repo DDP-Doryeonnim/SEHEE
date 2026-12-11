@@ -24,6 +24,7 @@ import { Scene3D } from './scene3d.js';
 import { CharacterController, pickContextGestureFromText } from './character.js';
 import { VoiceManager, VoiceOrbRenderer } from './voice.js';
 import { GeminiAIClient, needsRealtimeSearch, pickSearchFillerLine } from './ai.js';
+import { performDualRealtimeSearch } from './bridge.js';
 import { generateBriefing, PomodoroTimer, MiniGameEngine, routeAssistantCommand } from './tools.js';
 
 // ================= DOM 헬퍼 =================
@@ -1015,6 +1016,50 @@ class SeheeApp {
       this._setApiHelperMsg('모든 모델의 쿨다운이 초기화되었습니다.', true);
     });
 
+    // 2중 실시간 검색 설정 (Tavily 1순위 API 키 + Cloudflare 2순위 프록시 URL)
+    const tavilyInput = $('opt-tavily-key');
+    const workerInput = $('opt-search-worker-url');
+    const searchMsg = $('search-cfg-msg');
+    const setSearchMsg = (txt, ok) => {
+      if (!searchMsg) return;
+      searchMsg.textContent = txt;
+      searchMsg.className = 'helper-msg' + (ok === true ? ' ok' : ok === false ? ' err' : '');
+    };
+    const saveSearchConfig = (silent = false) => {
+      const tavilyApiKey = (tavilyInput?.value || '').trim();
+      const rawWorker = (workerInput?.value || '').trim();
+      const searchWorkerUrl = rawWorker || APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL;
+      if (workerInput && !rawWorker) workerInput.value = searchWorkerUrl;
+      storage.update({ tavilyApiKey, searchWorkerUrl });
+      this.state = storage.getState();
+      if (!silent) {
+        setSearchMsg(
+          tavilyApiKey
+            ? 'Tavily 1순위 키와 Cloudflare 2순위 URL이 저장되었습니다.'
+            : 'Cloudflare 2순위 검색 프록시 URL이 저장되었습니다. (Tavily 미입력 시 자동 폴백)',
+          true
+        );
+      }
+    };
+
+    $('btn-toggle-tavily-vis')?.addEventListener('click', () => {
+      if (!tavilyInput) return;
+      const show = tavilyInput.type === 'password';
+      tavilyInput.type = show ? 'text' : 'password';
+      $('btn-toggle-tavily-vis').textContent = show ? '숨김' : '보기';
+    });
+
+    $('btn-delete-tavily-key')?.addEventListener('click', () => {
+      if (tavilyInput) tavilyInput.value = '';
+      storage.update({ tavilyApiKey: '' });
+      this.state = storage.getState();
+      setSearchMsg('Tavily 키가 삭제되었습니다. 실시간 검색 시 Cloudflare 2순위가 자동 동작합니다.', null);
+    });
+
+    $('btn-save-search-cfg')?.addEventListener('click', () => saveSearchConfig(false));
+    tavilyInput?.addEventListener('change', () => saveSearchConfig(true));
+    workerInput?.addEventListener('change', () => saveSearchConfig(true));
+
     // 캐릭터 변경
     charSelect.addEventListener('change', () => {
       storage.update({ activeCharacterId: charSelect.value });
@@ -1280,6 +1325,10 @@ class SeheeApp {
     this.charState = storage.getCharacterState(this.activeChar.id);
 
     $('opt-api-key').value = this.state.apiKey || '';
+    if ($('opt-tavily-key')) $('opt-tavily-key').value = this.state.tavilyApiKey || '';
+    if ($('opt-search-worker-url')) {
+      $('opt-search-worker-url').value = this.state.searchWorkerUrl || APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL;
+    }
     this._renderModelSelect(this.ai.availableModels, this.state.model || APP_CONSTANTS.DEFAULT_MODEL);
     $('opt-character').value = this.activeChar.id;
     $('opt-personality').value = this.charState.personality || 'innocent';
@@ -1684,6 +1733,7 @@ class SeheeApp {
     bubble.classList.remove('hidden', 'fading');
 
     clearTimeout(this.subtitleTimer);
+    const fadeMs = Math.max(APP_CONSTANTS.SUBTITLE_FADE_MS, Math.min(18000, String(text || '').length * 95 + 2200));
     this.subtitleTimer = setTimeout(() => {
       bubble.classList.add('fading');
       setTimeout(() => {
@@ -1691,7 +1741,7 @@ class SeheeApp {
           bubble.classList.add('hidden');
         }
       }, 360);
-    }, APP_CONSTANTS.SUBTITLE_FADE_MS);
+    }, fadeMs);
   }
 
   speakAndShow(text, speakOpts = {}) {
@@ -1842,30 +1892,48 @@ class SeheeApp {
       return;
     }
 
-    // [2순위 경량 풀 / 3순위 심화 풀 / 실시간 Google Search Grounding]
+    // [2중 실시간 검색 (Tavily 1순위 -> Cloudflare 2순위) 또는 무료 Gemini 2·3순위 일반 대화]
     this.aiBusy = true;
+    this.voice.setSuppressHandsFree(true);
     this._setOrbState('thinking');
 
-    const useRealtimeSearch = Boolean(this.state.apiKey && needsRealtimeSearch(text));
+    const useRealtimeSearch = needsRealtimeSearch(text);
     if (useRealtimeSearch) {
-      // 2단계 검색 호출과 병렬로 '생각/검색 중' 포즈 + 선행 대기 안내 멘트 즉시 발화
+      // 검색 시작 즉시 '생각/검색 중' 포즈 + 선행 대기 멘트 발화 (백그라운드 검색·요약과 병렬 실행)
       if (!this.character.isLowPose() && !this.character.activeMotion) {
-        this.character.setGesture('thinking_search', { duration: 9.0, loop: true });
+        this.character.setGesture('thinking_search', { duration: 10.0, loop: true });
         this.setExprAndSync('neutral');
       }
       this.speakAndShow(pickSearchFillerLine());
     }
 
     try {
-      const result = await this.ai.sendMessage({
-        userText: text,
-        apiKey: this.state.apiKey,
-        model: this.state.model,
-        character: this.activeChar,
-        personality: this.charState.personality,
-        memoryContext: memory.buildPromptContext(),
-        enableGoogleSearch: useRealtimeSearch
-      });
+      let result;
+      if (useRealtimeSearch) {
+        const searchResult = await performDualRealtimeSearch(text, {
+          tavilyApiKey: this.state.tavilyApiKey,
+          workerUrl: this.state.searchWorkerUrl
+        });
+        result = await this.ai.summarizeSearchResults({
+          userText: text,
+          searchResult,
+          apiKey: this.state.apiKey,
+          model: this.state.model,
+          character: this.activeChar,
+          personality: this.charState.personality,
+          memoryContext: memory.buildPromptContext()
+        });
+      } else {
+        result = await this.ai.sendMessage({
+          userText: text,
+          apiKey: this.state.apiKey,
+          model: this.state.model,
+          character: this.activeChar,
+          personality: this.charState.personality,
+          memoryContext: memory.buildPromptContext(),
+          enableGoogleSearch: false
+        });
+      }
 
       if (this.character.activeGesture === 'thinking_search') {
         this.character.clearGesture();
@@ -1888,6 +1956,7 @@ class SeheeApp {
         this.character.clearGesture();
       }
       this.aiBusy = false;
+      this.voice.setSuppressHandsFree(false);
       if (!this.voice.isSpeaking && !this.voice.isListening) {
         this._setOrbState('standby');
       }

@@ -90,12 +90,17 @@ export function pickSearchFillerLine() {
   return SEARCH_FILLER_LINES[idx];
 }
 
-function sanitizeSpokenText(text) {
+export function sanitizeSpokenText(text) {
   return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
-    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\bwww\.\S+/gi, ' ')
     .replace(/\[\d+(?:\s*,\s*\d+)*\]/g, '')
-    .replace(/[*#_`~>]/g, '')
+    .replace(/\{[^{}]{0,500}"[^"]+"\s*:[^{}]{0,500}\}/g, ' ')
+    .replace(/[*#_`~>|{}[\]]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -1139,6 +1144,165 @@ export class GeminiAIClient {
     return useSearch
       ? this._buildSearchFallbackResult(lastFailReason)
       : this._buildFallbackResult(lastFailReason, personality);
+  }
+
+  /**
+   * 2중 실시간 검색(Tavily 1순위 -> Cloudflare 2순위) 결과의 세희 구어체 내부 요약 브리핑
+   * - 원본 JSON/HTML/코드/URL 직접 발화 원천 차단
+   * - 무료 Gemini 전 모델 순환으로 세희 페르소나 자연어 요약 생성
+   * - Gemini 전 모델 소진/키 미입력 시에도 정제된 핵심 팩트만 구어체로 안전 폴백
+   */
+  async summarizeSearchResults({
+    userText,
+    searchResult,
+    apiKey = '',
+    model = APP_CONSTANTS.DEFAULT_MODEL,
+    character,
+    personality = 'innocent',
+    memoryContext = ''
+  }) {
+    if (!searchResult || !searchResult.ok || !searchResult.factContext) {
+      const reason = searchResult?.reason === 'offline' ? 'offline' : 'search_failed';
+      const msg = reason === 'offline'
+        ? '지금 인터넷 연결이 끊겨 있어서 최신 정보를 찾아볼 수 없어. 연결되면 바로 알려줄게!'
+        : '미안해, 지금 실시간 검색에서 정확한 정보를 가져오지 못했어. 잠시 뒤에 다시 물어봐 줄래?';
+      return {
+        text: msg,
+        pose: 'idle',
+        expr: 'shy',
+        motion: null,
+        tier: 2,
+        modelUsed: null,
+        searchSource: null,
+        isFallback: true,
+        reason
+      };
+    }
+
+    const sourceTag = searchResult.source === 'tavily' ? 'Tavily' : 'CF';
+    const cleanKey = String(apiKey || '').trim();
+    const fallbackFactText = sanitizeSpokenText(searchResult.cleanFallbackSummary || searchResult.answer || '');
+
+    const buildSafeFactFallback = () => {
+      const body = fallbackFactText
+        ? `찾아본 핵심 내용이야. ${fallbackFactText}`
+        : '최신 정보를 찾긴 했는데, 지금 정리가 조금 어렵네. 잠시 후에 다시 물어봐 줄래?';
+      return {
+        text: sanitizeSpokenText(body),
+        pose: 'idle',
+        expr: 'smile',
+        motion: null,
+        tier: 2,
+        modelUsed: null,
+        searchSource: searchResult.source,
+        isFallback: true,
+        reason: 'summary_local_fallback'
+      };
+    };
+
+    if (!cleanKey || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return buildSafeFactFallback();
+    }
+
+    const nowStr = new Date().toLocaleString('ko-KR', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    const compressedMem = this.getCompressedMemoryPrompt();
+    const combinedMemory = [memoryContext, compressedMem].filter(Boolean).join('\n');
+
+    const summaryDirective =
+      `\n[실시간 검색 요약 지침]\n` +
+      `- 현재 시각: ${nowStr}\n` +
+      `- 아래 [실시간 검색 팩트]만 근거로 사용자 질문에 정확하고 친절하게 대답해.\n` +
+      `- 음성으로 듣기 자연스러운 세희 특유의 한국어 구어체(2~4문장)로 핵심 수치·날짜·사실만 깔끔하게 요약해.\n` +
+      `- URL, JSON, 코드블록, HTML, 마크다운 기호, 출처 번호([1] 등)는 절대 출력하지 마.\n` +
+      `- 팩트에 없는 내용을 지어내지 말고, 확인된 내용 중심으로 정확히 말해.\n` +
+      `\n[실시간 검색 팩트 (${sourceTag})]\n${searchResult.factContext}`;
+
+    const systemPrompt = buildCharacterSystemPrompt(
+      character,
+      personality,
+      combinedMemory,
+      { tier: 2, includeMotionSchema: false }
+    ) + summaryDirective;
+
+    const recentHistory = this.history.slice(-4).map(h => ({
+      role: h.role,
+      parts: h.parts || [{ text: h.text || '' }]
+    }));
+    const contents = [
+      ...recentHistory,
+      { role: 'user', parts: [{ text: userText }] }
+    ];
+
+    // 가용한 모든 무료 Gemini 모델 순환 (2순위 경량 -> 3순위 심화 -> Gemma-3/4까지 끝까지 시도)
+    const candidates = this._buildCandidateQueue(2, model);
+    for (const modelId of candidates) {
+      const attempt = await this._callSingleModel({
+        modelId,
+        apiKey: cleanKey,
+        systemPrompt,
+        contents,
+        maxOutputTokens: 480,
+        temperature: 0.4,
+        enableGoogleSearch: false
+      });
+
+      if (attempt.kind === 'ok') {
+        const parsed = parseEmotionTags(attempt.rawText);
+        const safeText = sanitizeSpokenText(parsed.text);
+        if (!safeText) continue;
+
+        this._pushHistory('user', userText);
+        this._pushHistory('model', safeText);
+
+        this.keyValidated = true;
+        this.lastTier = 2;
+        this.lastUsedModel = modelId;
+        this.emitStatus(cleanKey, {
+          state: 'ready',
+          label: `검색(${sourceTag}) ${shortModelLabel(modelId)}`,
+          remainSec: 0
+        });
+
+        return {
+          text: safeText,
+          pose: parsed.pose,
+          expr: parsed.expr,
+          motion: null,
+          tier: 2,
+          modelUsed: modelId,
+          searchSource: searchResult.source,
+          isFallback: false,
+          reason: null
+        };
+      }
+
+      if (attempt.kind === 'cooldown') {
+        this.setModelCooldown(modelId, attempt.delayMs, cleanKey);
+        continue;
+      }
+      if (attempt.kind === 'not_found') {
+        this.setModelCooldown(modelId, 300000, cleanKey);
+        continue;
+      }
+      if (attempt.kind === 'auth_error') {
+        this.keyValidated = false;
+        this.emitStatus(cleanKey);
+        return buildSafeFactFallback();
+      }
+      if (attempt.kind === 'network') {
+        break;
+      }
+    }
+
+    this.emitStatus(cleanKey);
+    return buildSafeFactFallback();
   }
 
   chat(params) {

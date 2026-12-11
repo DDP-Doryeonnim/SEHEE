@@ -220,6 +220,7 @@ export class VoiceManager {
 
     this.ttsEnabled = true;
     this.handsFree = true;
+    this.suppressHandsFree = false;
     this.micEnabled = true;
     this.isListening = false;
     this.isSpeaking = false;
@@ -510,11 +511,18 @@ export class VoiceManager {
 
   _sanitizeTtsText(rawText) {
     let txt = String(rawText || '');
-    // 제어 태그·행동 지문·마크다운·이모지 제거
+    // 최종 TTS 안전 필터: 코드블록·JSON·HTML·URL·출처번호·행동지문·마크다운·이모지 완전 제거
     txt = txt
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`]*`/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/\bwww\.\S+/gi, ' ')
+      .replace(/\{[^{}]{0,500}"[^"]+"\s*:[^{}]{0,500}\}/g, ' ')
       .replace(/\[[^\]]*\]/g, ' ')
       .replace(/\([^)]{1,45}\)/g, ' ')
-      .replace(/[*#_`~>|]/g, ' ')
+      .replace(/[*#_`~>|{}[\]]/g, ' ')
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE00-\uFE0F\u200D]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -676,6 +684,10 @@ export class VoiceManager {
         clearTimeout(this._safetyTimer);
         clearTimeout(this._ttsStartWatchdog);
         if (seq !== this._speakSeq) return;
+        if (this._queuedSpeech) {
+          this._drainQueueOrRestartHandsFree(seq);
+          return;
+        }
         this._setTalking(false);
         this._drainQueueOrRestartHandsFree(seq);
       };
@@ -733,7 +745,12 @@ export class VoiceManager {
       const next = this._queuedSpeech;
       this._queuedSpeech = null;
       try { next.onStart?.(); } catch {}
-      this.speak(next.text, next.voiceProfile, next.preferredNames);
+      // 선행 대기 멘트에서 최종 답변으로 무음·깜빡임 없이 직결 전환
+      const nextSeq = ++this._speakSeq;
+      clearTimeout(this._safetyTimer);
+      clearTimeout(this._ttsStartWatchdog);
+      clearTimeout(this._handsFreeTimer);
+      this._playWebSpeech(next.text, next.voiceProfile, next.preferredNames, nextSeq, false);
       return;
     }
     // TTS 종료 후 300ms 뒤에 handsFree 음성 인식 재개 (발화/녹음 겹침 완전 차단)
@@ -860,14 +877,21 @@ export class VoiceManager {
     }
   }
 
+  setSuppressHandsFree(suppress) {
+    this.suppressHandsFree = Boolean(suppress);
+    if (this.suppressHandsFree) {
+      clearTimeout(this._handsFreeTimer);
+    }
+  }
+
   _scheduleHandsFreeRestart(delayMs = 300) {
-    // 핸즈프리 활성화 및 마이크 가용 시 TTS 종료 후 300ms 뒤 조용히 음성 인식 재개
-    if (!this.handsFree || !this.micEnabled || !this._userInitiatedVoice || this._micUnavailable || !this.recognition || this.isListening) {
+    // 백그라운드 검색/AI 대기 중(suppressHandsFree)에는 마이크를 조기 재개하지 않아 발화 충돌 차단
+    if (this.suppressHandsFree || !this.handsFree || !this.micEnabled || !this._userInitiatedVoice || this._micUnavailable || !this.recognition || this.isListening) {
       return;
     }
     clearTimeout(this._handsFreeTimer);
     this._handsFreeTimer = setTimeout(() => {
-      if (this.handsFree && this.micEnabled && this._userInitiatedVoice && !this._micUnavailable && !this.isSpeaking && !this.isListening) {
+      if (!this.suppressHandsFree && this.handsFree && this.micEnabled && this._userInitiatedVoice && !this._micUnavailable && !this.isSpeaking && !this.isListening) {
         try {
           this.recognition.start();
         } catch {

@@ -31,6 +31,8 @@ function createDefaultState() {
   return {
     affectionCurveVersion: AFFECTION_CURVE_VERSION,
     apiKey: '',
+    tavilyApiKey: APP_CONSTANTS.DEFAULT_TAVILY_KEY,
+    searchWorkerUrl: APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL,
     model: APP_CONSTANTS.DEFAULT_MODEL,
     activeCharacterId: defaultCharId,
     ttsEnabled: true,
@@ -94,6 +96,10 @@ class StorageManager {
 
       // API 키는 오직 사용자가 옵션 모달에 입력한 값만 유지 (하드코딩 자동 주입 금지)
       merged.apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+      merged.tavilyApiKey = typeof parsed.tavilyApiKey === 'string' ? parsed.tavilyApiKey.trim() : APP_CONSTANTS.DEFAULT_TAVILY_KEY;
+      merged.searchWorkerUrl = (typeof parsed.searchWorkerUrl === 'string' && parsed.searchWorkerUrl.trim())
+        ? parsed.searchWorkerUrl.trim()
+        : APP_CONSTANTS.DEFAULT_SEARCH_WORKER_URL;
       merged.model = (typeof parsed.model === 'string' && parsed.model.trim())
         ? parsed.model.trim()
         : APP_CONSTANTS.DEFAULT_MODEL;

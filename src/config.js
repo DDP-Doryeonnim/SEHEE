@@ -7,9 +7,12 @@
 
 export const APP_CONSTANTS = {
   DEFAULT_API_KEY: '',
+  DEFAULT_TAVILY_KEY: '',
+  DEFAULT_SEARCH_WORKER_URL: 'https://crimson-bush-c0b7.micro556089.workers.dev',
   DEFAULT_MODEL: 'gemini-2.5-flash-lite',
   DEFAULT_CHARACTER_ID: 'char_01',
   AI_TIMEOUT_MS: 8000,
+  SEARCH_TIMEOUT_MS: 8000,
   AI_COOLDOWN_MS: 60000, // 모델별 429 한도 초과 시 최소 60초 백오프
   LIGHT_HISTORY_TURNS: 24, // 최근 24턴(12왕복) 대화 컨텍스트 유지
   MAX_HISTORY_TURNS: 30,   // 최대 30턴(15왕복) 대화 컨텍스트 유지
