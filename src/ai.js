@@ -228,6 +228,10 @@ function parseRetryDelayMs(res, bodyText = '') {
     if (m1) sec = Math.max(sec, parseFloat(m1[1]));
     const m2 = bodyText.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
     if (m2) sec = Math.max(sec, parseFloat(m2[1]));
+    // 일일 무료 한도(RPD) 소진 시 10분 백오프로 다른 가용 모델로 즉시 우회
+    if (/PerDay|GenerateRequestsPerDay|daily/i.test(bodyText)) {
+      sec = Math.max(sec, 600);
+    }
   }
 
   return Math.max(APP_CONSTANTS.AI_COOLDOWN_MS, Math.ceil(sec * 1000));
@@ -403,10 +407,7 @@ export class GeminiAIClient {
   }
 
   areAllFreeModelsCoolingDown() {
-    const allIds = this.availableModels.length > 0
-      ? this.availableModels.map(m => m.id)
-      : [APP_CONSTANTS.DEFAULT_MODEL];
-    return allIds.length > 0 && allIds.every(id => this.isModelInCooldown(id));
+    return this._buildCandidateQueue(2, this.lastUsedModel).length === 0;
   }
 
   getMinCooldownRemainingSec() {
@@ -785,46 +786,55 @@ export class GeminiAIClient {
   }
 
   /**
-   * 2순위 / 3순위용 가용 무료 모델 순환 큐 생성 (1회 순회, 무한 루프 방지)
+   * 2순위 / 3순위용 가용 무료 모델 전체 순환 큐 생성
+   * - 최신/선택 모델이 429 한도 초과되더라도 사용 가능한 모든 무료 모델(flash-lite · flash · gemma-3/4)을 끝까지 순환
    */
   _buildCandidateQueue(tier, preferredModel) {
-    const lightIds = this.lightPool.length > 0
-      ? this.lightPool.map(m => m.id)
-      : [APP_CONSTANTS.DEFAULT_MODEL];
-    const deepIds = this.deepPool.length > 0
-      ? this.deepPool.map(m => m.id)
-      : [];
+    const defaultLightFallbacks = [
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash-lite',
+      'gemma-3-27b-it',
+      'gemma-3-12b-it',
+      'gemma-3-4b-it'
+    ];
+    const defaultDeepFallbacks = [
+      'gemini-2.5-flash',
+      'gemini-2.0-flash'
+    ];
+
+    const lightIds = [
+      ...this.lightPool.map(m => m.id),
+      ...defaultLightFallbacks
+    ];
+    const deepIds = [
+      ...this.deepPool.map(m => m.id),
+      ...defaultDeepFallbacks
+    ];
 
     const pref = isAllowedFreeChatModel(preferredModel) ? preferredModel : null;
     const prefTier = pref ? getFreeModelTier(pref) : null;
 
-    const primary = tier === 3
-      ? (deepIds.length > 0 ? deepIds.slice() : lightIds.slice())
-      : lightIds.slice();
-    const secondary = tier === 3
-      ? (deepIds.length > 0 ? lightIds.slice() : [])
-      : deepIds.slice();
+    const primary = tier === 3 ? deepIds.slice() : lightIds.slice();
+    const secondary = tier === 3 ? lightIds.slice() : deepIds.slice();
 
-    // 사용자가 선택한 무료 모델이 현재 티어에 속하면 최우선 배치
-    if (pref && ((tier === 2 && prefTier === 'light') || (tier === 3 && prefTier === 'deep'))) {
+    // 사용자가 선택한 무료 모델이 현재 티어에 속하고 쿨다운이 아니면 최우선 배치
+    if (pref && !this.isModelInCooldown(pref) && ((tier === 2 && prefTier === 'light') || (tier === 3 && prefTier === 'deep'))) {
       const idx = primary.indexOf(pref);
       if (idx > 0) primary.splice(idx, 1);
       if (idx !== 0) primary.unshift(pref);
     }
 
-    // 1차 풀의 비쿨다운 모델 전체 + 모두 소진 시 보조 풀 가용 모델 1개만 시도
+    // 1차 풀 전체 + 2차(보조) 풀 전체 중 쿨다운이 아닌 모든 가용 무료 모델 순회
     const queue = [];
     const seen = new Set();
-    for (const id of primary) {
-      if (!seen.has(id) && !this.isModelInCooldown(id)) {
-        seen.add(id);
-        queue.push(id);
-      }
-    }
-    const fallbackOne = secondary.find(id => !seen.has(id) && !this.isModelInCooldown(id));
-    if (fallbackOne) {
-      seen.add(fallbackOne);
-      queue.push(fallbackOne);
+    for (const id of [...primary, ...secondary]) {
+      if (!id) continue;
+      const low = id.toLowerCase();
+      if (!isAllowedFreeChatModel(id)) continue;
+      if (seen.has(low)) continue;
+      if (this.isModelInCooldown(id)) continue;
+      seen.add(low);
+      queue.push(id);
     }
 
     return queue;
@@ -842,18 +852,28 @@ export class GeminiAIClient {
     const isGemma = modelId.toLowerCase().startsWith('gemma-');
     let body;
     if (isGemma) {
-      // gemma 계열은 system_instruction 미지원 환경에 대비해 첫 user 메시지에 지침을 인라인 결합
-      const mergedContents = contents.map((c, idx) => {
-        if (idx === contents.length - 1 && c.role === 'user') {
-          return {
-            role: 'user',
-            parts: [{ text: `[지침]\n${systemPrompt}\n\n[대화]\n` }, ...c.parts]
-          };
+      // gemma 계열: system_instruction 미지원 + user/model 엄격 교대(첫 턴 user) 보정
+      const normalized = [];
+      for (const c of contents) {
+        if (!c || (c.role !== 'user' && c.role !== 'model')) continue;
+        const txtParts = (c.parts || []).filter(p => typeof p?.text === 'string' && p.text.trim());
+        if (txtParts.length === 0) continue;
+        if (normalized.length === 0 && c.role !== 'user') continue;
+        const prev = normalized[normalized.length - 1];
+        if (prev && prev.role === c.role) {
+          prev.parts = [...prev.parts, ...txtParts];
+        } else {
+          normalized.push({ role: c.role, parts: txtParts.slice() });
         }
-        return c;
-      });
+      }
+      if (normalized.length > 0) {
+        const last = normalized[normalized.length - 1];
+        if (last.role === 'user') {
+          last.parts = [{ text: `[지침]\n${systemPrompt}\n\n[대화]\n` }, ...last.parts];
+        }
+      }
       body = {
-        contents: mergedContents,
+        contents: normalized.length > 0 ? normalized : contents,
         generationConfig: { temperature, maxOutputTokens }
       };
     } else {
@@ -1045,13 +1065,15 @@ export class GeminiAIClient {
         this._pushHistory('model', parsed.text);
 
         this.keyValidated = true;
-        this.lastTier = tier;
+        // 실시간 검색이나 심화 턴 성공 후에도 다음 간단한 질문이 3순위에 고정되지 않도록 실제 사용 모델 티어로 갱신
+        const actualTier = getFreeModelTier(modelId) === 'deep' ? 3 : 2;
+        this.lastTier = useSearch ? 2 : actualTier;
         this.lastUsedModel = modelId;
         this.emitStatus(cleanKey, {
           state: 'ready',
           label: useSearch
             ? `검색 ${shortModelLabel(modelId)}`
-            : `${tier}순위 ${shortModelLabel(modelId)}`,
+            : `${actualTier}순위 ${shortModelLabel(modelId)}`,
           remainSec: 0
         });
 

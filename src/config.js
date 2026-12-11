@@ -33,7 +33,11 @@ export const FREE_MODEL_POLICY = {
     'gemini-2.5-flash-lite',
     'gemini-3.1-flash-lite',
     'gemini-3.1-flash-lite-preview',
-    'gemini-3.5-flash-lite'
+    'gemini-3.5-flash-lite',
+    'gemini-2.0-flash-lite',
+    'gemma-3-27b-it',
+    'gemma-3-12b-it',
+    'gemma-3-4b-it'
   ],
   DEEP_PRIORITY: [
     'gemini-2.5-flash',
@@ -41,7 +45,8 @@ export const FREE_MODEL_POLICY = {
     'gemini-3.5-flash',
     'gemini-3.6-flash',
     'gemini-3.8-flash',
-    'gemini-4-hydrogen'
+    'gemini-4-hydrogen',
+    'gemini-2.0-flash'
   ]
 };
 
@@ -63,8 +68,8 @@ export function isAllowedFreeChatModel(rawModelId = '') {
     if (id.includes(kw)) return false;
   }
 
-  // 3) 허용 무료 계열: flash-lite / gemma-4 / 무료 표준 flash / gemini-4-hydrogen
-  const isLight = id.includes('flash-lite') || id.startsWith('gemma-4');
+  // 3) 허용 무료 계열: flash-lite / gemma-3·4 / 무료 표준 flash / gemini-4-hydrogen
+  const isLight = id.includes('flash-lite') || id.startsWith('gemma-3') || id.startsWith('gemma-4');
   const isDeep = (!id.includes('flash-lite') && id.includes('flash')) || id === 'gemini-4-hydrogen' || id.startsWith('gemini-4-hydrogen-');
   return isLight || isDeep;
 }
@@ -75,7 +80,7 @@ export function isAllowedFreeChatModel(rawModelId = '') {
 export function getFreeModelTier(rawModelId = '') {
   const id = String(rawModelId || '').replace(/^models\//, '').trim().toLowerCase();
   if (!isAllowedFreeChatModel(id)) return null;
-  if (id.includes('flash-lite') || id.startsWith('gemma-4')) return 'light';
+  if (id.includes('flash-lite') || id.startsWith('gemma-3') || id.startsWith('gemma-4')) return 'light';
   return 'deep';
 }
 
@@ -108,8 +113,8 @@ export function partitionAndSortFreeModels(models = []) {
   light.sort((a, b) => {
     const ia = lightOrder.indexOf(a.id.toLowerCase());
     const ib = lightOrder.indexOf(b.id.toLowerCase());
-    const ga = a.id.toLowerCase().startsWith('gemma-4') ? 1 : 0;
-    const gb = b.id.toLowerCase().startsWith('gemma-4') ? 1 : 0;
+    const ga = a.id.toLowerCase().startsWith('gemma-') ? 1 : 0;
+    const gb = b.id.toLowerCase().startsWith('gemma-') ? 1 : 0;
     if (ia !== -1 || ib !== -1) {
       if (ia === -1) return 1;
       if (ib === -1) return -1;
